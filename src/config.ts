@@ -128,7 +128,7 @@ const TOP_NUMBERS = [
 ];
 const BLOCK_NUMBERS: { [block: string]: string[] } = {
   light: ['lumens', 'decay', 'distance', 'angle'],
-  door: ['degrees', 'percentage'],
+  door: ['degrees', 'percentage', 'tilt_degrees'],
   cover: ['tilt_closed', 'tilt_open'],
   room: ['transparency', 'elevation', 'width', 'height', 'span'],
   text: ['span'],

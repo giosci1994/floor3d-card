@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { Easing, Tween, tween } from './tweens';
 import type { HassEntity } from 'home-assistant-js-websocket';
-import { EntityHandler, EntityHost, onNewState, pivotObject } from './entity-types';
+import { EntityHandler, EntityHost, pivotObject } from './entity-types';
 import { findSlats, slatAngle, Slat, tiltSlats } from './slats';
 import type { EntityConfig } from './types';
 
@@ -45,6 +45,12 @@ export class Openings {
   private _slatAngles = new Map<number, number>();
   private _slatTweens = new Map<number, Tween<{ angle: number }>>();
   private _tilts = new Map<number, number | null>();
+  // Swing windows with a second contact (door.tilt): the bottom edge they tilt around (in the space
+  // of the scene), where each object is when closed, whether they show tilted, their running tweens.
+  private _tiltAxes = new Map<number, { pivot: THREE.Vector3; axis: THREE.Vector3 }>();
+  private _closedPositions = new Map<number, THREE.Vector3[]>();
+  private _tilted = new Map<number, boolean>();
+  private _doorTweens = new Map<number, Tween<{ t: number }>[]>();
   // Clipping planes of the sliding covers: in the space of the model, and in the space of the scene
   // for the materials, placed again when the model moves.
   private _coverPlanes: { local: THREE.Plane; world: THREE.Plane }[] = [];
@@ -54,7 +60,12 @@ export class Openings {
   public readonly door: EntityHandler = {
     setup: (entity, i) => this._setupDoor(entity, i),
     show: (entity, i) => this._updatedoor(entity, i),
-    refresh: onNewState(this.host, (entity, i) => this._updatedoor(entity, i)),
+    refresh: (entity, i, state) => {
+      if (state === this.host.states[i] && this._isTilted(entity, i) === (this._tilted.get(i) ?? false)) return false;
+      this.host.states[i] = state;
+      this._updatedoor(entity, i);
+      return true;
+    },
   };
 
   public readonly cover: EntityHandler = {
@@ -89,6 +100,18 @@ export class Openings {
     this._slatAngles.clear();
     this._tilts.clear();
     this._paneSizes.clear();
+    this._doorTweens.forEach((tweens) => tweens.forEach((t) => t.stop()));
+    this._doorTweens.clear();
+    this._tiltAxes.clear();
+    this._closedPositions.clear();
+    this._tilted.clear();
+  }
+
+  // The second contact of a window (door.tilt) is on, and the window isn't open.
+  private _isTilted(entity: EntityConfig, i: number): boolean {
+    if (!entity.door || !entity.door.tilt || this.host.states[i] == 'on') return false;
+    const stateObj = this.host.hass.states[entity.door.tilt];
+    return !!stateObj && isOpen(stateObj.state);
   }
 
   // door: the hinge of a swing door, the axis and the angle it opens by; a sliding door slides from the
@@ -192,11 +215,31 @@ export class Openings {
         this._degrees[i] = 90;
       }
 
+      // A window that also tilts: around the bottom edge of its objects, along the wider side.
+      if (entity.door.tilt) {
+        const box = new THREE.Box3();
+        this.host.objectIds[i].objects.forEach((element) => {
+          const _obj = this.host.scene.getObjectByName(element.object_id);
+          if (_obj) box.expandByObject(_obj);
+        });
+        if (!box.isEmpty()) {
+          const size = box.getSize(new THREE.Vector3());
+          const center = box.getCenter(new THREE.Vector3());
+          this._tiltAxes.set(i, {
+            pivot: new THREE.Vector3(center.x, box.min.y, center.z),
+            axis: size.x > size.z ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1),
+          });
+        }
+      }
+
       // Around the hinge, in the frame of each object (see _pivotObject).
+      const closed: THREE.Vector3[] = [];
       this.host.objectIds[i].objects.forEach((element) => {
         const _obj = this.host.scene.getObjectByName(element.object_id);
         if (_obj) pivotObject(_obj, this._pivot[i]);
+        closed.push(_obj ? _obj.position.clone() : null);
       });
+      this._closedPositions.set(i, closed);
     }
     if (entity.door.doortype == 'slide') {
       this.host.objectIds[i].objects.forEach((element) => {
@@ -296,7 +339,8 @@ export class Openings {
         }
 
         if (entity.door.doortype == 'swing') {
-          this._rotatedoorpivot(entity, i);
+          if (this._tiltAxes.has(i)) this._moveTiltWindow(entity, i);
+          else this._rotatedoorpivot(entity, i);
         }
         if (entity.door.doortype == 'slide') {
           let pane = this.host.object(entity.door.pane);
@@ -320,6 +364,58 @@ export class Openings {
       }
     }
     // The door moves with a tween: the animation loop redraws the shadows while it moves.
+  }
+
+  // A window that swings open or tilts (door.tilt): each object turns around the hinge or around the
+  // bottom edge, from where it is to where the states put it.
+  private _moveTiltWindow(entity: EntityConfig, index: number): void {
+    const open = this.host.states[index] == 'on';
+    const tilted = this._isTilted(entity, index);
+    this._tilted.set(index, tilted);
+    const direction = entity.door.swing_direction || entity.door.direction;
+    if (direction != 'inner' && direction != 'outer') {
+      throw new Error('Invalid swing direction: ' + direction + '. Valid directions are: inner, outer');
+    }
+    const tiltAxis = this._tiltAxes.get(index);
+    const tiltDegrees = typeof entity.door.tilt_degrees !== 'undefined' ? Number(entity.door.tilt_degrees) : 10;
+    const tiltSign = (entity.door.tilt_direction || 'inner') == 'inner' ? -1 : 1;
+
+    (this._doorTweens.get(index) || []).forEach((t) => t.stop());
+    const tweens: Tween<{ t: number }>[] = [];
+    this.host.objectIds[index].objects.forEach((element, k) => {
+      const _obj = this.host.object(element.object_id);
+      const closed = this._closedPositions.get(index)[k];
+      if (!_obj || !closed) return;
+
+      const toQuaternion = new THREE.Quaternion();
+      const toPosition = closed.clone();
+      if (open) {
+        const angle = ((direction == 'inner' ? -1 : 1) * Math.PI * this._degrees[index]) / 180;
+        toQuaternion.setFromAxisAngle(this._axis_for_door[index], angle);
+      } else if (tilted) {
+        toQuaternion.setFromAxisAngle(tiltAxis.axis, (tiltSign * Math.PI * tiltDegrees) / 180);
+        // The hinge (where the object is) turns around the bottom edge too.
+        const pivot = _obj.parent ? _obj.parent.worldToLocal(tiltAxis.pivot.clone()) : tiltAxis.pivot.clone();
+        toPosition.sub(pivot).applyQuaternion(toQuaternion).add(pivot);
+      }
+      if (toQuaternion.equals(_obj.quaternion) && toPosition.equals(_obj.position)) return;
+
+      const fromQuaternion = _obj.quaternion.clone();
+      const fromPosition = _obj.position.clone();
+      tweens.push(
+        tween({ t: 0 })
+          .to({ t: 1 }, 1200)
+          .easing(Easing.Cubic.InOut)
+          .onUpdate(({ t }) => {
+            _obj.quaternion.slerpQuaternions(fromQuaternion, toQuaternion, t);
+            _obj.position.lerpVectors(fromPosition, toPosition, t);
+          })
+          .onComplete(() => this.host.animate())
+          .start(),
+      );
+    });
+    this._doorTweens.set(index, tweens);
+    this.host.animate();
   }
 
   private _rotatedoorpivot(entity: EntityConfig, index: number) {
