@@ -69,7 +69,7 @@
     "type3d": "Type",
     "object_id": "Object",
     "action": "Card action on tap",
-    "long_press_action": "Card action on long press",
+    "long_press_action": "Card action on hold",
     "tap_action": "Tap action",
     "hold_action": "Hold action",
     "double_tap_action": "Double tap action",

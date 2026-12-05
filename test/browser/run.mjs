@@ -4726,3 +4726,80 @@ test(
     }
   },
 );
+
+test(
+  'card editor: the card actions of before are hidden while the action of Home Assistant that takes their place is set',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', light: {}, action: 'more-info' },
+        {
+          entity: 'light.lamp_2',
+          type3d: 'light',
+          object_id: 'lamp_2',
+          light: {},
+          action: 'more-info',
+          tap_action: { action: 'toggle' },
+        },
+        {
+          entity: 'light.lamp_3',
+          type3d: 'light',
+          object_id: 'lamp_3',
+          light: {},
+          long_press_action: 'more-info',
+          hold_action: { action: 'none' },
+        },
+        {
+          entity: 'light.lamp_4',
+          type3d: 'light',
+          object_id: 'lamp_4',
+          light: {},
+          tap_action: { action: 'more-info' },
+          hold_action: { action: 'more-info' },
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      const names = async (index) => {
+        ed._view = { list: 'entities', index };
+        await ed.updateComplete;
+        const out = [];
+        const walk = (s) => s.forEach((x) => (x.schema ? walk(x.schema) : out.push(x.name)));
+        [...ed.shadowRoot.querySelectorAll('ha-form')].forEach((form) => walk(form.schema));
+        return out.filter((n) => /action/.test(n));
+      };
+      const all = [];
+      for (let i = 0; i < 4; i++) all.push(await names(i));
+      // Choosing a tap action in the editor makes the old field go away, clearing it brings it back.
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const form = [...ed.shadowRoot.querySelectorAll('ha-form')].find((f) =>
+        JSON.stringify(f.schema).includes('tap_action'),
+      );
+      form.dispatchEvent(
+        new CustomEvent('value-changed', { detail: { value: { ...form.data, tap_action: { action: 'toggle' } } } }),
+      );
+      await ed.updateComplete;
+      const chosen = await names(0);
+      const kept = ed._config.entities[0].action;
+      return { all, chosen, kept };
+    });
+    assert.deepEqual(seen.all[0], ['action', 'long_press_action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.deepEqual(seen.all[1], ['long_press_action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.deepEqual(seen.all[2], ['action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.deepEqual(seen.all[3], ['tap_action', 'hold_action', 'double_tap_action'], 'both gone');
+    assert.deepEqual(seen.chosen, ['long_press_action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.equal(seen.kept, 'more-info', 'the value of the old field stays in the configuration');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

@@ -1074,7 +1074,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       html`
         <ha-expansion-panel outlined .header=${this._t('ui.actions_panel')}>
           <div class="panel">
-            ${this._form(entityActionsSchema(), entity, (value) => onChange(dropEmpty({ ...value })))}
+            ${this._form(entityActionsSchema(entity), entity, (value) => onChange(dropEmpty({ ...value })))}
           </div>
         </ha-expansion-panel>
       `,

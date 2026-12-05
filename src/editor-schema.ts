@@ -345,8 +345,20 @@ export const entitySchema = (): Schema[] => [
     selector: { select: { mode: 'dropdown', options: TYPES.map(([value]) => ({ value, label: value })) } },
   },
 ];
-export const entityActionsSchema = (): Schema[] => [
-  row(choice('action', ACTIONS), choice('long_press_action', ACTIONS, 'options.action')),
+// An action of Home Assistant is set when it has its action (the card reads it the same way).
+const actionSet = (entity: any, key: string): boolean =>
+  !!entity && !!entity[key] && typeof entity[key] === 'object' && typeof entity[key].action === 'string';
+// entity: the entity being edited. The card actions of before (action, long_press_action) are hidden
+// when the action of Home Assistant that takes their place is set; without it, all show.
+export const entityActionsSchema = (entity?: any): Schema[] => [
+  ...(actionSet(entity, 'tap_action') && actionSet(entity, 'hold_action')
+    ? []
+    : [
+        row(
+          ...(actionSet(entity, 'tap_action') ? [] : [choice('action', ACTIONS)]),
+          ...(actionSet(entity, 'hold_action') ? [] : [choice('long_press_action', ACTIONS, 'options.action')]),
+        ),
+      ]),
   action('tap_action'),
   action('hold_action'),
   action('double_tap_action'),

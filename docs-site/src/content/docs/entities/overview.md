@@ -93,6 +93,7 @@ entities:
 - Without `tap_action` the tap is `action`, and without `hold_action` the long press is `long_press_action`, as before: a configuration without the new options behaves as in 2.14.0. `action: none` does nothing, and not even `action` runs then.
 - With a `double_tap_action` a single tap on the object **waits a quarter of a second** to see if a second one comes. Objects without it answer at once.
 - In the editor with the choice of an object (`selectionMode`) the taps only select, as before.
+- In the editor (2.16.0), the fields **Card action on tap** (`action`) and **Card action on hold** (`long_press_action`) go away while the tap action or the hold action that takes their place is set, and come back when it is cleared. What they held stays in the YAML, and the card ignores it while the new action is set.
 
 ## Templates
 
