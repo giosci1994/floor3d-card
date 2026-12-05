@@ -807,8 +807,8 @@ const conditionGlow = (glow: boolean): Schema[] => [
 export const colorConditionSchema = (glow = false): Schema[] => [
   row(
     text('state'),
-    { ...num('above'), helper_key: 'condition_limit' },
-    { ...num('below'), helper_key: 'condition_limit' },
+    { ...num('above'), helper_key: 'condition_above' },
+    { ...num('below'), helper_key: 'condition_below' },
     text('color'),
     ...conditionGlow(glow),
   ),
