@@ -43,6 +43,8 @@ rooms:
 | :---: | :---: |
 | Room map by temperature, chosen in the Map menu | Room map by presence |
 
+A room can also have `music` (a media player) and `air` (a climate): notes and cold or warm air in the room, see [Animations in the rooms](/floor3d-card/features/room-animations/).
+
 ## Sensor maps
 
 A room can have more sensors, one per map. The colours go from good (green) to bad (red), with the thresholds of the WHO and of the European guidelines for indoor air:

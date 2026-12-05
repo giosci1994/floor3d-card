@@ -37,6 +37,7 @@ The card draws the model as sharp as the screen allows and with all the shadows 
 - a smaller shadow map for the sun: a quarter of the memory, with softer edges;
 - at most 30 frames a second while something moves (`max_fps` wins when set).
 - half the drops, flakes and clouds of the [weather in 3D](/floor3d-card/features/sky/#weather-in-3d), when it is on.
+- fewer notes, puffs of air and Z letters in the [animations of the rooms](/floor3d-card/features/room-animations/#the-button-performance-and-levels), when they are on.
 
 `quality: auto` is low on a device that looks weak: 2 GB of memory or less (Chrome and the Android browsers tell it, Safari doesn't), 2 cores or fewer, or a touch screen with 4 cores or fewer. Elsewhere it is high, so the same dashboard is sharp on a computer and light on the tablet.
 

@@ -27,6 +27,7 @@ entities:
 | `hold_action` | none | The same for a long press. When set, it takes the place of `long_press_action`. |
 | `double_tap_action` | none | The same for two taps. |
 | `entity_template` | none | A template that changes the state the card reads (below). |
+| `effect` | none | `music` or `air`: [notes or air](/floor3d-card/features/room-animations/#from-an-object) from its objects while a media player plays or a climate cools or heats. |
 
 The options of a type go in a block with its name: `light:` for a light, `door:` for a door. A type without options needs no block.
 
