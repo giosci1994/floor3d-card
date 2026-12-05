@@ -1,9 +1,10 @@
 // quality: how much the card asks of the device. high (the default) is the card as it always was;
 // low is for a weak tablet on a wall: the canvas at one pixel per pixel of the screen, at most
 // LOW_SHADOWS lamps casting a shadow at once, and a smaller shadow map for the sun; auto is low on a
-// device that looks weak (see weakDevice). max_pixel_ratio and max_shadows, when set, win over the
+// device that looks weak (see weakDevice). max_pixel_ratio, max_shadows and max_fps, when set, win over the
 // profile. This module reads nothing else of the card, for the unit tests.
 
+export const LOW_FPS = 30; // frames per second at most with quality: low
 export const LOW_SHADOWS = 4; // lamps casting a shadow at once with quality: low
 export const SUN_MAP = 2048; // size of the shadow map of the sun
 export const LOW_SUN_MAP = 1024; // the same with quality: low: a quarter of the memory
@@ -50,6 +51,15 @@ const setNumber = (value: unknown): number | undefined => {
 export function pixelRatioLimit(config: any, low: boolean): number {
   const set = setNumber(config && config.max_pixel_ratio);
   return set !== undefined && set > 0 ? set : low ? 1 : 2;
+}
+
+// The most frames per second the animation loop draws: max_fps, else LOW_FPS with low quality,
+// undefined (as many as the screen shows) without. Only the loop is limited (what moves: fans, doors,
+// trackers); a frame for a change of state or a touch is drawn at once.
+export function frameLimit(config: any, low: boolean): number | undefined {
+  const set = setNumber(config && config.max_fps);
+  if (set !== undefined && set > 0) return set;
+  return low ? LOW_FPS : undefined;
 }
 
 // How many lamps may cast a shadow at once: max_shadows, else LOW_SHADOWS with low quality,

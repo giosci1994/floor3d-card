@@ -25,7 +25,7 @@ import { Walls, WallsHost } from './walls';
 import { forgetModels, keepModel, takeModel } from './model-cache';
 import { MarkerOverlay } from './marker-overlay';
 import { Kiosk } from './kiosk';
-import { LOW_SUN_MAP, SUN_MAP, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
+import { LOW_SUN_MAP, SUN_MAP, frameLimit, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
 import { CLIMATE_COLORS, activeAlarms, climateAction } from './maps';
 import { localize, pickLanguage } from './localize/localize';
 import { STATUS_COLORS, StatusKind } from './boxes';
@@ -42,6 +42,7 @@ import { Object3D } from 'three';
 
 const LIGHT_ANIMATION_FRAME_MS = 33; // only trackers or the shower moving: at most 30 frames per second
 const MOVING_SHADOW_MS = 300; // shadows of a moving door: redrawn at most this often, and at the end
+const FRAME_SLACK_MS = 4; // max_fps: a frame this much earlier than its time still counts (see _animationLoop)
 const CONTEXT_WAIT_MS = 3000; // a lost WebGL context that doesn't come back by itself: the card is built again after this
 const CONTEXT_REBUILDS = 3; // at most this many rebuilds after a lost context...
 const CONTEXT_REBUILD_WINDOW_MS = 60000; // ...in this time, so that a device that loses it all the time doesn't loop
@@ -165,6 +166,7 @@ export class Floor3dCard extends LitElement {
   // kiosk: yes (kiosk.ts): the tour of the views, and the way back after a touch.
   private _kiosk = new Kiosk(this._kioskHost());
   private _lowQuality = false; // quality: low, or auto on a weak device (quality.ts)
+  private _frameMs = 0; // the least time between two frames of the animation loop (max_fps); 0: none
   private _lastFrameTime?: number | null; // timestamp of the previous animation frame
   private _lastRenderTime = 0;
   private _lastShadowTime = 0;
@@ -375,6 +377,8 @@ export class Floor3dCard extends LitElement {
       this._config = { ...this._config, header: 'no', hideLevelsMenu: 'yes', hideMapMenu: 'yes', cameras_button: 'no' };
     }
     this._lowQuality = lowQuality(this._config, thisDevice());
+    const fps = frameLimit(this._config, this._lowQuality);
+    this._frameMs = fps ? 1000 / fps : 0;
     // A card with only rooms (maps, alarms) may have no entities: the states were never read then,
     // so the rooms didn't change and the canvas kept its first size.
     if (!Array.isArray(this._config.entities)) this._config.entities = [];
@@ -3411,6 +3415,11 @@ export class Floor3dCard extends LitElement {
 
   private _animationLoop(time?: number) {
     const now = time !== undefined ? time : performance.now();
+    // max_fps: a frame that comes too soon is left out, and the time is counted from the last one
+    // that was drawn, so what moves keeps its speed. A few ms of slack: the screen's frames come
+    // every 16.7 ms, a little early or late, and one at 33.2 ms must count for 30 fps.
+    if (this._frameMs && this._lastFrameTime != null && now - this._lastFrameTime < this._frameMs - FRAME_SLACK_MS)
+      return;
     // Seconds since the previous frame, capped so that a pause does not make things jump.
     const clockDelta = this._lastFrameTime != null ? Math.min((now - this._lastFrameTime) / 1000, 0.1) : 1 / 60;
     this._lastFrameTime = now;

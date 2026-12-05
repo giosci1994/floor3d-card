@@ -304,7 +304,7 @@ export const SECTIONS: Section[] = [
         // quality.ts: low for a weak tablet, auto when the device looks weak.
         row(choice('quality', ['high', 'low', 'auto']), num('max_shadows', { min: 0, step: 1 })),
         row(num('max_pixel_ratio', { min: 0.5, max: 4 }), bool('log_depth')),
-        bool('reversed_depth'),
+        row(num('max_fps', { min: 1, max: 240, step: 1 }), bool('reversed_depth')),
         text('draco_decoder_path'),
       ],
     ],

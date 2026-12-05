@@ -106,6 +106,7 @@ export interface Floor3dCardConfig {
   max_pixel_ratio: number | string;
   quality: string; // high (the default), low, or auto: low on a weak device (see quality.ts)
   max_shadows: number | string; // lamps casting a shadow at once
+  max_fps: number | string; // most frames per second while something moves (30 with quality low)
   kiosk: string; // yes: no header, menus or buttons (see kiosk.ts)
   kiosk_tour: number | string; // seconds of each view of the tour; 0 or missing: no tour
   kiosk_idle: number | string; // seconds after a touch before the tour goes on (60)

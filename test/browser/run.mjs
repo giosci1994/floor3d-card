@@ -4324,3 +4324,75 @@ test(
     await page.close();
   },
 );
+
+test(
+  'max_fps: the loop draws at most that many frames per second and what moves keeps its speed; quality: low is 30',
+  { timeout: TIMEOUT },
+  async () => {
+    const fan = {
+      entity: 'light.lamp_1',
+      type3d: 'rotate',
+      object_id: 'table',
+      rotate: { axis: 'y', round_per_second: 0.25, ramp: 0 },
+    };
+    // Frames drawn per second and the turn of the fan per second (up to the last frame of the loop), over
+    // a second. A page is slow in its first seconds (a frame of more than 0.1 s counts for 0.1 s, see
+    // _animationLoop, and the fan turns slower than it should): it measures again until the fan turns at
+    // its speed, or the time is up.
+    const measure = (page, speed) =>
+      page.evaluate(async (speed) => {
+        const card = window.__card;
+        const table = card._scene.getObjectByName('table');
+        const frames = () => card._renderer.info.render.frame;
+        let result;
+        for (const start = performance.now(); performance.now() - start < 30000;) {
+          const t0 = performance.now();
+          const f0 = frames();
+          const a0 = table.rotation.y;
+          const l0 = card._lastFrameTime; // the angle is the one of the last frame the loop took
+          await new Promise((r) => setTimeout(r, 1000));
+          const seconds = (performance.now() - t0) / 1000;
+          result = {
+            fps: (frames() - f0) / seconds,
+            turn: (table.rotation.y - a0) / ((card._lastFrameTime - l0) / 1000),
+            ms: card._frameMs,
+          };
+          if (Math.abs(result.turn - speed) < speed * 0.05) break;
+        }
+        return result;
+      }, speed);
+    const speed = 2 * Math.PI * 0.25; // radians per second
+    const run = async (extra) => {
+      const { page, errors } = await open(house({ shadow: 'no', sun: 'no', entities: [fan], ...extra }));
+      await until(page, () => window.__card._to_animate, null, 'the fan turns');
+      const result = await measure(page, speed);
+      assert.deepEqual(errors, []);
+      await page.close();
+      return result;
+    };
+
+    const free = await run({});
+    assert.equal(free.ms, 0, 'no limit as before');
+    assert.ok(Math.abs(free.turn - speed) < speed * 0.08, 'the fan turns at its speed: ' + free.turn);
+
+    const limited = await run({ max_fps: 30 });
+    assert.ok(Math.abs(limited.ms - 1000 / 30) < 1e-6);
+    assert.ok(
+      limited.fps > Math.min(24, free.fps * 0.7) && limited.fps < 33,
+      'about 30 frames a second: ' + limited.fps,
+    );
+    assert.ok(Math.abs(limited.turn - speed) < speed * 0.08, 'the same speed with the limit: ' + limited.turn);
+    assert.ok(Math.abs(limited.turn - free.turn) < speed * 0.1, 'as without it');
+
+    const slow = await run({ max_fps: 10 });
+    assert.ok(slow.fps > 7 && slow.fps < 11, 'a lower limit: ' + slow.fps);
+    assert.ok(Math.abs(slow.turn - speed) < speed * 0.1, 'and the same speed: ' + slow.turn);
+
+    // quality: low is 30 when max_fps is not set, and max_fps wins over it.
+    const low = await run({ quality: 'low' });
+    assert.ok(Math.abs(low.ms - 1000 / 30) < 1e-6, 'quality low: 30');
+    assert.ok(low.fps > 24 && low.fps < 33, 'quality low draws about 30 frames a second: ' + low.fps);
+    assert.ok(Math.abs((await run({ quality: 'low', max_fps: 15 })).ms - 1000 / 15) < 1e-6, 'max_fps wins');
+    assert.equal((await run({ quality: 'low', max_fps: 120 })).ms, 1000 / 120, 'also above the profile');
+  },
+);
