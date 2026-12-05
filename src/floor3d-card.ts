@@ -42,6 +42,9 @@ import { Object3D } from 'three';
 
 const LIGHT_ANIMATION_FRAME_MS = 33; // only trackers or the shower moving: at most 30 frames per second
 const MOVING_SHADOW_MS = 300; // shadows of a moving door: redrawn at most this often, and at the end
+const CONTEXT_WAIT_MS = 3000; // a lost WebGL context that doesn't come back by itself: the card is built again after this
+const CONTEXT_REBUILDS = 3; // at most this many rebuilds after a lost context...
+const CONTEXT_REBUILD_WINDOW_MS = 60000; // ...in this time, so that a device that loses it all the time doesn't loop
 
 // A point of the model that hides what is behind it: not on a hidden object (type3d: hide, or under a
 // hidden parent), nor on a material you see through (transparent with opacity under 0.5: the glass of
@@ -179,6 +182,15 @@ export class Floor3dCard extends LitElement {
   private _pointerUpListener: EventListener;
   private _pointerCancelListener: EventListener;
   private _contextRestoredListener = (): void => this._onContextRestored();
+  private _contextLostListener = (): void => this._onContextLost();
+  private _visibilityListener = (): void => this._checkContext();
+  private _contextLost = false; // the browser took the WebGL context away and it hasn't come back
+  private _contextWaitMs = CONTEXT_WAIT_MS;
+  private _contextWindowMs = CONTEXT_REBUILD_WINDOW_MS;
+  private _contextTimer?: number;
+  private _contextRebuilds: number[] = []; // when the card was built again after a lost context
+  // Where the view was when the card is built again after a lost context (see _rebuildAfterContextLoss).
+  private _keptView?: { position: number[]; target: number[]; levels: boolean[] };
   private _loadingEl?: HTMLElement;
   private _pausedEl?: HTMLElement; // paused preview of the card editor: its last picture
   private _urlListener = (): void => this._applyUrlView(true);
@@ -276,12 +288,14 @@ export class Floor3dCard extends LitElement {
     // Home Assistant fires location-changed when it navigates; popstate is the back button.
     window.addEventListener('location-changed', this._urlListener);
     window.addEventListener('popstate', this._urlListener);
+    document.addEventListener('visibilitychange', this._visibilityListener);
 
     this._intersectionObserver = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
           this._isVisible = entry.isIntersecting;
           this._startOrStopAnimationLoop();
+          if (this._isVisible) this._checkContext();
         });
       },
       { threshold: 0.1 },
@@ -293,6 +307,7 @@ export class Floor3dCard extends LitElement {
         this._resizeObserver.observe(this._card);
       }
       this._startOrStopAnimationLoop();
+      this._checkContext(); // the context may have been lost while the card was away
 
       if (this._ispanel() || this._issidebar()) {
         this._resizeCanvas();
@@ -310,6 +325,9 @@ export class Floor3dCard extends LitElement {
     window.removeEventListener(EDITOR_EVENT, this._editorListener);
     window.removeEventListener('location-changed', this._urlListener);
     window.removeEventListener('popstate', this._urlListener);
+    document.removeEventListener('visibilitychange', this._visibilityListener);
+    clearTimeout(this._contextTimer);
+    this._contextTimer = undefined;
     if (this._intersectionObserver) {
       this._intersectionObserver.disconnect();
     }
@@ -393,6 +411,9 @@ export class Floor3dCard extends LitElement {
     // Nothing to rebuild yet: the model is shown for the first time when the card is displayed.
     if (!this._renderer || !this._controls) return;
     this._kiosk.stop();
+    clearTimeout(this._contextTimer);
+    this._contextTimer = undefined;
+    this._contextLost = false;
     this._removeInputListeners();
     this._controls.removeEventListener('change', this._changeListener);
     this._controls.removeEventListener('start', this._controlsStartListener);
@@ -436,14 +457,19 @@ export class Floor3dCard extends LitElement {
     });
     textures.forEach((texture) => texture.dispose());
     this._renderer.domElement.removeEventListener('webglcontextrestored', this._contextRestoredListener);
+    this._renderer.domElement.removeEventListener('webglcontextlost', this._contextLostListener);
     this._renderer.dispose();
-    this._renderer.forceContextLoss();
+    // A context that is already lost can't be lost again (the browser logs an error).
+    if (!this._renderer.getContext().isContextLost()) this._renderer.forceContextLoss();
   }
 
   // The browser can take the WebGL context away (an app in the background on a phone, a GPU
   // reset) and give it back later. three.js uploads the model again by itself, but the card
   // draws only when something changes: without this the canvas stayed empty until a touch.
   private _onContextRestored(): void {
+    clearTimeout(this._contextTimer);
+    this._contextTimer = undefined;
+    this._contextLost = false;
     if (!this._renderer || !this._modelready) return;
     for (const light of this._shadowLights) {
       if (light.castShadow) {
@@ -453,6 +479,62 @@ export class Floor3dCard extends LitElement {
     }
     this._renderer.shadowMap.needsUpdate = true;
     this._render();
+  }
+
+  // The browser took the WebGL context away (three.js already keeps the browser from giving up on it
+  // with preventDefault). If it doesn't come back in a few seconds, the card is built again: before,
+  // it stayed black until the page was loaded again.
+  private _onContextLost(): void {
+    if (!this._renderer || !this._modelready) return;
+    this._contextLost = true;
+    clearTimeout(this._contextTimer);
+    this._contextTimer = window.setTimeout(() => this._checkContext(), this._contextWaitMs);
+  }
+
+  // The card is shown again (or connected again, or the page is back) and its context is still lost:
+  // no need to wait for the end of the time.
+  private _checkContext(): void {
+    if (!this._renderer || !this._modelready || !this._renderer.getContext().isContextLost()) return;
+    // A card out of sight or a page in the background has no use for a new context: the next time
+    // it is shown comes here again.
+    if (this._isVisible === false || document.hidden) return;
+    const now = Date.now();
+    this._contextRebuilds = this._contextRebuilds.filter((t) => now - t < this._contextWindowMs);
+    if (this._contextRebuilds.length >= CONTEXT_REBUILDS) {
+      // Too many in a short time: try again when the oldest one is out of the window.
+      clearTimeout(this._contextTimer);
+      this._contextTimer = window.setTimeout(
+        () => this._checkContext(),
+        this._contextWindowMs - (now - this._contextRebuilds[0]) + 100,
+      );
+      return;
+    }
+    this._contextRebuilds.push(now);
+    this._rebuildAfterContextLoss();
+  }
+
+  // rerender() with the camera and the levels where they were.
+  private _rebuildAfterContextLoss(): void {
+    console.warn('floor3d-card: the WebGL context was lost and has not come back: building the card again');
+    const { camera_position: position, camera_target: target } = this._cameraView();
+    this._keptView = {
+      position: [position.x, position.y, position.z],
+      target: [target.x, target.y, target.z],
+      levels: (this._displaylevels || []).slice(),
+    };
+    this.rerender();
+  }
+
+  // The view of _keptView, once the model is back.
+  private _restoreKeptView(): void {
+    const kept = this._keptView;
+    this._keptView = undefined;
+    if (!kept) return;
+    this._camera.position.set(kept.position[0], kept.position[1], kept.position[2]);
+    this._controls.target.set(kept.target[0], kept.target[1], kept.target[2]);
+    this._controls.update();
+    this._updateNearPlane();
+    this._applyLevels((i) => kept.levels[i] ?? true);
   }
 
   // Dashboard in edit mode: passed by Home Assistant (2024+), otherwise read from the page.
@@ -1271,6 +1353,7 @@ export class Floor3dCard extends LitElement {
     this._renderer.domElement.style.height = '100%';
     this._renderer.domElement.style.display = 'block';
     this._renderer.domElement.addEventListener('webglcontextrestored', this._contextRestoredListener);
+    this._renderer.domElement.addEventListener('webglcontextlost', this._contextLostListener);
 
     // transparent: the card shows through; sky: a gradient behind the canvas that follows the sun.
     if (this._config.backgroundColor == 'transparent' || this._config.backgroundColor == 'sky') {
@@ -1583,6 +1666,7 @@ export class Floor3dCard extends LitElement {
       this._urlView = undefined; // a new model: the view of the page applies again
       this._applyUrlView(false);
       this._restoreCamera();
+      this._restoreKeptView();
       this._rememberCamera();
       this._boxes.subscribeWeather();
       this._renderBoxes(true);

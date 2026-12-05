@@ -39,6 +39,10 @@ A model without ceilings lets the sun of noon in from above. List the indoor flo
 - The light that follows the camera: `globalLightPower` (0.2).
 - The sun and the sky: `sun_power` and `sky_power`, also from sensors: see [Light, sun and sky](/floor3d-card/features/light/).
 
+## The card went black
+
+The browser can take the 3D context away from a card when many are open, when an app stays in the background for a long time on a phone, or when the GPU driver restarts. Before 2.15.0 the card stayed black until the page was loaded again. Now it draws again when the browser gives the context back, and when it doesn't (after 3 seconds, or when the card is shown again) it builds the model again, with the camera and the levels where they were: the console says `the WebGL context was lost and has not come back`. It does this at most 3 times in a minute. If it still happens often, try fewer cards open at once, or a lighter [quality](/floor3d-card/features/wall-tablets/#quality).
+
 ## A tap does nothing
 
 By default an object runs its action with a **double click**. `click: yes` makes it a single tap, on phones too, and a long press opens the details of the entity. Only lights, gestures, cameras, thermostats and alarms have an action of their own: the others need `action: more-info` or `overlay`. See [Taps](/floor3d-card/entities/overview/#taps).

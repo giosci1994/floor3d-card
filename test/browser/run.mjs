@@ -4240,3 +4240,87 @@ test(
     await page.close();
   },
 );
+
+test(
+  'a lost WebGL context: the card draws again when it comes back, and is built again when it does not',
+  { timeout: TIMEOUT },
+  async () => {
+    const lose = (page, restore) =>
+      page.evaluate((restore) => {
+        const ext = window.__card._renderer.getContext().getExtension('WEBGL_lose_context');
+        ext.loseContext();
+        if (restore) setTimeout(() => ext.restoreContext(), 50);
+      }, restore);
+    const rebuilt = (page, message) =>
+      until(
+        page,
+        () => window.__card._modelready && window.__card._renderer !== window.__old && window.__card._renderer,
+        null,
+        message,
+        60000,
+      );
+
+    // The context comes back by itself: the same renderer draws again, nothing is built again.
+    let { page, errors } = await open(house({ entities: lamps(4) }));
+    await page.evaluate(() => (window.__old = window.__card._renderer));
+    await lose(page, true);
+    await until(page, () => !window.__card._renderer.getContext().isContextLost(), null, 'the context comes back');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn again');
+    assert.equal(await page.evaluate(() => window.__card._renderer === window.__old), true, 'the same renderer');
+    assert.equal(await page.evaluate(() => window.__card._contextLost), false);
+    assert.deepEqual(errors, []);
+
+    // It doesn't come back: after a few seconds the card is built again, with the camera and the
+    // levels where they were, and the model is drawn.
+    await page.evaluate(() => {
+      const card = window.__card;
+      card._contextWaitMs = 500;
+      card._camera.position.set(300, 700, 500);
+      card._controls.target.set(10, 20, 30);
+      card._controls.update();
+      window.__before = [...card._camera.position.toArray(), ...card._controls.target.toArray()];
+    });
+    await lose(page, false);
+    await rebuilt(page, 'the card is built again');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn after the rebuild');
+    const after = await page.evaluate(() => [
+      ...window.__card._camera.position.toArray(),
+      ...window.__card._controls.target.toArray(),
+    ]);
+    const before = await page.evaluate(() => window.__before);
+    after.forEach((n, k) => assert.ok(Math.abs(n - before[k]) < 1, 'the camera stays: ' + after + ' / ' + before));
+    assert.equal(await page.evaluate(() => window.__card._renderer.getContext().isContextLost()), false);
+    assert.deepEqual(errors, []);
+
+    // The card shown again (the page in the foreground, a card back in view) with the context lost: no
+    // waiting for the end of the time.
+    await page.evaluate(() => {
+      window.__card._contextWaitMs = 600000;
+      window.__old = window.__card._renderer;
+    });
+    await lose(page, false);
+    await until(page, () => window.__card._contextLost, null, 'the loss is seen');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__card._renderer === window.__old), true, 'still waiting');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await rebuilt(page, 'the card is built again when the page is shown');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn');
+
+    // A device that loses it all the time: at most 3 rebuilds in a minute, then it stops.
+    await page.evaluate(() => {
+      window.__card._contextWaitMs = 0;
+      window.__card._contextWindowMs = 600000; // a slow computer can't make the first one go out of the window
+    });
+    await page.evaluate(() => (window.__old = window.__card._renderer));
+    await lose(page, false);
+    await rebuilt(page, 'the third rebuild');
+    assert.equal(await page.evaluate(() => window.__card._contextRebuilds.length), 3);
+    await page.evaluate(() => (window.__old = window.__card._renderer));
+    await lose(page, false);
+    await page.waitForTimeout(1500);
+    assert.equal(await page.evaluate(() => window.__card._renderer === window.__old), true, 'no fourth rebuild');
+    assert.equal(await page.evaluate(() => window.__card._contextRebuilds.length), 3);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
