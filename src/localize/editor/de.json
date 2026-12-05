@@ -192,6 +192,11 @@
     "chips": "Entitäten",
     "chips_position": "Position",
     "person_room": "Raum-Entität",
+    "music": "Musik (Mediaplayer)",
+    "air": "Luft (Klima)",
+    "effect": "Animation",
+    "sleep_entity": "Schlaf-Entität",
+    "sleep_states": "Schlafzustände",
     "weather_show": "Wetter anzeigen",
     "status_show": "Zeigen, was an oder offen ist",
     "energy_show": "Energie anzeigen",
@@ -317,6 +322,11 @@
     "alarm_panel": "Ihr Zustand; ein Tippen öffnet sie zum Scharf- oder Unscharfschalten",
     "chips": "Jede Entität, mit Symbol und Zustand; ein Tippen öffnet sie",
     "person_room": "Optional: eine Entität, deren Zustand der Raum ist, wie der Bereich von Bermuda oder ESPresense",
+    "music": "Noten steigen aus dem Raum auf, solange er spielt",
+    "air": "Kalte (blaue) oder warme (orange) Luft beim Kühlen oder Heizen: ein Klima oder ein Schalter, der heizt",
+    "effect": "Noten, solange ein Mediaplayer spielt, oder Luft beim Kühlen oder Heizen eines Klimageräts, aus den Objekten dieser Entität",
+    "sleep_entity": "Z-Buchstaben steigen über dieser Person auf, solange die Entität in einem der Zustände unten ist: ein Bettsensor, ein Nachtmodus, der Zustand des Handys. Die Karte rät es nicht",
+    "sleep_states": "Standard on, sleeping, asleep",
     "box_show": "Aus: ausgeblendet, die Einstellungen bleiben",
     "hideMapMenu": "Die Raumkarte beim Start bleibt, ohne das Menü und seine Legende",
     "status_show": "Lichter an, Türen und Fenster offen, Schlösser offen, Heizungen an: ein Tippen zeigt sie im Modell",
@@ -471,6 +481,11 @@
       "high": "Hoch",
       "low": "Niedrig",
       "auto": "Automatisch"
+    },
+    "effect": {
+      "none": "Keine",
+      "music": "Noten (Mediaplayer)",
+      "air": "Luft (Klima)"
     }
   },
   "types": {
@@ -518,6 +533,7 @@
     "maps": "Sensorkarten",
     "map_sensors": "Sensoren der Karten",
     "alarms_climate": "Alarme und Klima",
+    "room_effects": "Animationen im Raum",
     "slats": "Jalousie",
     "weather": "Wetter",
     "status": "Was an oder offen ist",

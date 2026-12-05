@@ -73,7 +73,7 @@ const clamp = (x: number, a: number, b: number): number => Math.min(b, Math.max(
 
 // A soft round spot, white at the middle and clear at the edge: the flakes, the puffs of the clouds and
 // the glow of the bolt.
-function softSpot(): THREE.Texture {
+export function softSpot(): THREE.Texture {
   const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;

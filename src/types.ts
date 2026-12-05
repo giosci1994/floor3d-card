@@ -40,7 +40,7 @@ export interface Floor3dCardConfig {
   energy_plugs?: string[]; // the plugs ranked; the power sensors of the rooms without it
   energy_top?: number | string; // plugs shown, 3 by default
   energy_position?: string;
-  people?: any; // person ids, or { entity, room }
+  people?: any; // person ids, or { entity, room, sleep_entity, sleep_states } (the Z letters: room-effects.ts)
   people_position?: string;
   alarm_panel?: string; // an alarm_control_panel
   alarm_panel_position?: string;
@@ -131,7 +131,7 @@ export interface Floor3dCardConfig {
   alarm_entity: string;
   alarm_color: string;
   presence_color: string;
-  rooms: any;
+  rooms: any; // with music and air, entities of the animations of the room (room-effects.ts)
   room_colors: string;
   maps: any; // sensor maps: changed presets and maps of other sensors (see maps.ts)
   alarm_view: string; // yes: the camera goes to a room when one of its alarms goes on
@@ -164,6 +164,7 @@ export interface EntityConfig {
   tap_action?: ActionConfig;
   hold_action?: ActionConfig;
   double_tap_action?: ActionConfig;
+  effect?: string; // music or air: notes or air from its objects while it plays, cools or heats (room-effects.ts)
   light?: any;
   colorcondition?: ColorCondition[] | { [key: string]: ColorCondition }; // type3d: color and room, a colour for each state
   color?: any; // type3d: color: light (the colour of the light while it is on) and glow

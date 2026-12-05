@@ -6026,3 +6026,1036 @@ test(
     await page.close();
   },
 );
+
+// --- The animations of the rooms (rooms[].music and air, entities[].effect, people[].sleep_entity, 2.16.0) ---
+
+// A card with a room that has music and air each, and one that has air; states for them.
+const fxHouse = (extra = {}) =>
+  house({
+    shadow: 'no',
+    rooms: [
+      { name: 'Living', object_id: 'floor_living', music: 'media_player.stereo', air: 'climate.living' },
+      { name: 'Bedroom', object_id: 'floor_bed', air: 'climate.bed' },
+    ],
+    ...extra,
+  });
+const fxStates = (extra = {}) =>
+  states({
+    'media_player.stereo': { state: 'playing', attributes: {} },
+    'climate.living': { state: 'off', attributes: { hvac_action: 'off' } },
+    'climate.bed': { state: 'off', attributes: { hvac_action: 'off' } },
+    ...extra,
+  });
+const setIn = (page, id, state, attributes, replace = false) =>
+  page.evaluate(
+    ([id, state, attributes, replace]) => window.__setState(id, state, attributes, replace),
+    [id, state, attributes, replace],
+  );
+// A person who sleeps (a bed sensor) and the entity of the room where they are.
+const sleeper = (extra = {}) => ({
+  entity: 'person.mario',
+  room: 'sensor.mario_room',
+  sleep_entity: 'binary_sensor.bed_mario',
+  ...extra,
+});
+const sleepStates = (extra = {}) =>
+  states({
+    'person.mario': { state: 'home', attributes: { friendly_name: 'Mario' } },
+    'binary_sensor.bed_mario': { state: 'off', attributes: {} },
+    'sensor.mario_room': { state: 'Bedroom', attributes: {} },
+    ...extra,
+  });
+
+// What the animations show: for each emitter whether it is on and how much, for each layer whether it is
+// drawn and the particles that can be seen (position, colour, size).
+const fxLook = (page) =>
+  page.evaluate(() => {
+    const fx = window.__card._roomFx;
+    const layers = {};
+    for (const [name, layer] of Object.entries(fx._layers)) {
+      const seen = [];
+      for (let i = 0; i < layer.position.length / 3; i++) {
+        if (layer.color[i * 4 + 3] > 0.02)
+          seen.push({
+            x: layer.position[i * 3],
+            y: layer.position[i * 3 + 1],
+            z: layer.position[i * 3 + 2],
+            r: layer.color[i * 4],
+            g: layer.color[i * 4 + 1],
+            b: layer.color[i * 4 + 2],
+            alpha: layer.color[i * 4 + 3],
+            size: layer.size[i],
+          });
+      }
+      layers[name] = { visible: layer.points.visible, particles: layer.position.length / 3, seen };
+    }
+    return {
+      running: fx.running,
+      animating: !!window.__card._to_animate,
+      emitters: fx._emitters.map((e) => ({
+        kind: e.spec.kind,
+        target: e.target,
+        level: e.level,
+        drawn: e.drawn,
+        air: e.air,
+      })),
+      layers,
+    };
+  });
+const fxSeen = (look, ...names) => names.flatMap((name) => (look.layers[name] ? look.layers[name].seen : []));
+// Until the animation is all the way in, or has gone and the loop has stopped.
+const fxIn = (page, index = 0, message = 'the animation comes in') =>
+  until(page, (k) => window.__card._roomFx._emitters[k].level === 1, index, message);
+const fxOut = async (page, message = 'the animations go out and the loop stops') => {
+  await until(page, () => window.__card._roomFx._emitters.every((e) => e.level === 0), null, message);
+  await still(page, message);
+};
+// The box of a room, as the card has it.
+const roomBox = (page, name) =>
+  page.evaluate((name) => {
+    const { min, max } = window.__card._roomMaps.find(name).box;
+    return { minX: min.x, maxX: max.x, minY: min.y, maxY: max.y, minZ: min.z, maxZ: max.z };
+  }, name);
+const radiusOf = (page) => page.evaluate(() => window.__card._modelRadius);
+
+test(
+  'room animations: notes rise from the room of a media player that plays, and go with it when it pauses; only that room',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(fxHouse(), fxStates());
+    await fxIn(page);
+    const R = await radiusOf(page);
+    const living = await roomBox(page, 'Living');
+    const bedroom = await roomBox(page, 'Bedroom');
+    // The notes are over the floor of the living room, never in the bedroom, and rise to a few radii/10.
+    let high = -Infinity;
+    let low = Infinity;
+    const xs = new Set();
+    for (let k = 0; k < 40; k++) {
+      const look = await fxLook(page);
+      assert.equal(look.running, true);
+      assert.equal(look.animating, true, 'the loop runs while the notes do');
+      assert.deepEqual(
+        look.emitters.map((e) => [e.kind, e.target, e.drawn]),
+        [
+          ['music', true, true],
+          ['air', false, false],
+          ['air', false, false],
+        ],
+      );
+      assert.equal(look.layers.note0.visible && look.layers.note1.visible, true, 'both kinds of note are drawn');
+      assert.equal(look.layers.air.visible, false, 'no air');
+      assert.equal(look.layers.note0.particles + look.layers.note1.particles, 6, 'six notes');
+      for (const p of fxSeen(look, 'note0', 'note1')) {
+        assert.ok(p.x > living.minX - 1 && p.x < living.maxX + 1, 'over the living room: ' + p.x);
+        assert.ok(p.z > living.minZ - 1 && p.z < living.maxZ + 1, 'over the living room: ' + p.z);
+        assert.ok(!(p.x > bedroom.minX && p.x < bedroom.maxX), 'never over the bedroom');
+        assert.ok(p.y >= living.maxY && p.y <= living.maxY + 0.33 * R, 'above its floor, up to its height: ' + p.y);
+        high = Math.max(high, p.y);
+        low = Math.min(low, p.y);
+        xs.add(Math.round(p.x));
+      }
+      await page.waitForTimeout(60);
+    }
+    assert.ok(high - low > 0.15 * R, 'the notes rise: from ' + low + ' to ' + high);
+    assert.ok(xs.size > 20, 'they sway and move: ' + xs.size + ' places');
+    // The notes have colours and a size of their own: yellow, pink, light blue, green.
+    const colours = new Set(
+      fxSeen(await fxLook(page), 'note0', 'note1').map((p) => [p.r, p.g, p.b].map((c) => c.toFixed(2)).join()),
+    );
+    assert.ok(colours.size >= 3, 'colours: ' + colours.size);
+
+    // Paused: the notes fade out and the loop stops; nothing is drawn.
+    await setIn(page, 'media_player.stereo', 'paused');
+    await fxOut(page);
+    const paused = await page.evaluate(() => {
+      const card = window.__card;
+      card._render();
+      const l = card._roomFx._layers;
+      return { drawn: Object.values(l).map((x) => x.points.visible), points: card._renderer.info.render.points };
+    });
+    assert.deepEqual(paused.drawn, [false, false, false]);
+    assert.equal(paused.points, 0, 'nothing drawn');
+    await page.waitForTimeout(300);
+    const before = await frames(page);
+    await page.waitForTimeout(600);
+    assert.equal(await frames(page), before, 'paused: no frame is drawn, the loop is still');
+    // Playing again; idle, off and the like are not playing.
+    await setIn(page, 'media_player.stereo', 'playing');
+    await fxIn(page);
+    for (const state of ['idle', 'off', 'standby', 'unavailable', 'on']) {
+      await setIn(page, 'media_player.stereo', state);
+      await fxOut(page, state + ' is not playing');
+      assert.equal((await fxLook(page)).emitters[0].target, false, state);
+      await setIn(page, 'media_player.stereo', 'playing');
+      await fxIn(page);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: cold blue air sinks while a climate cools, warm orange air rises while it heats, none when idle, off or drying',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      fxHouse(),
+      fxStates({ 'media_player.stereo': { state: 'paused', attributes: {} } }),
+    );
+    const R = await radiusOf(page);
+    const living = await roomBox(page, 'Living');
+    const bedroom = await roomBox(page, 'Bedroom');
+    const hasAir = async () => (await fxLook(page)).layers.air.visible;
+    assert.equal(await hasAir(), false, 'nothing while both are off');
+    assert.equal((await fxLook(page)).running, false);
+
+    await setIn(page, 'climate.living', 'cool', { hvac_action: 'cooling', current_temperature: 27, temperature: 22 });
+    await fxIn(page, 1);
+    // Blue: the blue channel of the colour is high and the red one low; it stays over the living room.
+    let air = fxSeen(await fxLook(page), 'air');
+    assert.ok(air.length >= 5, 'puffs: ' + air.length);
+    for (const p of air) {
+      assert.ok(p.b > 0.5 && p.r < 0.2, 'blue: ' + [p.r, p.g, p.b]);
+      assert.ok(p.x > living.minX - 1 && p.x < living.maxX + 1 && p.z > living.minZ - 1 && p.z < living.maxZ + 1);
+      assert.ok(p.y >= living.maxY && p.y <= living.maxY + 0.33 * R);
+    }
+    // It sinks: a puff, followed through its life, goes down.
+    const track = async (emitter) => {
+      const out = [];
+      for (let k = 0; k < 30; k++) {
+        out.push(
+          await page.evaluate(
+            (e) => ({
+              t: window.__card._roomFx._time,
+              ...window.__card._roomFx._layers.air.position.slice(e * 3, e * 3 + 3),
+            }),
+            emitter,
+          ),
+        );
+        await page.waitForTimeout(40);
+      }
+      return out;
+    };
+    const first = await page.evaluate(() => window.__card._roomFx._emitters[1].parts[0].first);
+    const trace = await track(first);
+    let down = 0;
+    let up = 0;
+    for (let k = 1; k < trace.length; k++) {
+      if (trace[k][1] < trace[k - 1][1] - 0.01) down++;
+      else if (trace[k][1] > trace[k - 1][1] + 0.01) up++;
+    }
+    assert.ok(down > up, 'cold air goes down: ' + down + ' / ' + up);
+    // Not drawn over the bedroom.
+    assert.ok(!fxSeen(await fxLook(page), 'air').some((p) => p.x > bedroom.minX), 'only the living room');
+
+    // Heating in the bedroom too: orange and rising, and the living room is still blue.
+    await setIn(page, 'climate.bed', 'heat', { hvac_action: 'heating', current_temperature: 17, temperature: 21 });
+    await fxIn(page, 2);
+    air = fxSeen(await fxLook(page), 'air');
+    const orange = air.filter((p) => p.r > 0.8 && p.b < 0.1);
+    const blue = air.filter((p) => p.b > 0.5 && p.r < 0.2);
+    assert.ok(orange.length >= 5 && blue.length >= 5, 'both: ' + orange.length + ' / ' + blue.length);
+    assert.ok(
+      orange.every((p) => p.x > bedroom.minX - 1),
+      'the warm air in the bedroom',
+    );
+    const warm = await page.evaluate(() => window.__card._roomFx._emitters[2].parts[0].first);
+    const trace2 = await track(warm);
+    down = up = 0;
+    for (let k = 1; k < trace2.length; k++) {
+      if (trace2[k][1] < trace2[k - 1][1] - 0.01) down++;
+      else if (trace2[k][1] > trace2[k - 1][1] + 0.01) up++;
+    }
+    assert.ok(up > down, 'warm air goes up: ' + up + ' / ' + down);
+
+    // The living room changes from cooling to heating: the same puffs change colour, nothing new is made.
+    await setIn(page, 'climate.living', 'heat', { hvac_action: 'heating', current_temperature: 17, temperature: 21 });
+    await until(page, () => window.__card._roomFx._emitters[1].air === 'heat', null, 'the living room has warm air');
+    await page.waitForTimeout(100);
+    air = fxSeen(await fxLook(page), 'air');
+    assert.ok(air.length >= 10 && air.every((p) => p.r > 0.8 && p.b < 0.1), 'all orange now');
+
+    // idle, off, drying and a state without action give none.
+    for (const [state, attributes] of [
+      ['heat', { hvac_action: 'idle' }],
+      ['off', { hvac_action: 'off' }],
+      ['dry', { hvac_action: 'drying' }],
+      ['cool', { hvac_action: 'fan' }],
+      ['unavailable', {}],
+    ]) {
+      await setIn(page, 'climate.living', state, attributes);
+      await setIn(page, 'climate.bed', state, attributes);
+      await fxOut(page, state + ' gives no air');
+      assert.equal(await hasAir(), false, state);
+    }
+    // Without hvac_action: the temperatures say it (climateAction).
+    await setIn(page, 'climate.bed', 'cool', { current_temperature: 28, temperature: 24 }, true);
+    await fxIn(page, 2, 'the temperatures say it cools');
+    assert.equal((await fxLook(page)).emitters[2].air, 'cool');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: an entity with effect: music or air gives them from its objects; a switch heats with its mode',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = fxHouse({
+      rooms: [{ name: 'Living', object_id: 'floor_living' }],
+      entities: [
+        { entity: 'media_player.tv', type3d: 'color', object_id: 'table', effect: 'music' },
+        {
+          entity: 'climate.split',
+          type3d: 'climate',
+          object_id: 'sofa',
+          effect: 'air',
+          climate: { mode: 'cool' },
+        },
+        { entity: 'switch.stove', type3d: 'gesture', object_id: 'wardrobe', effect: 'air' },
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', effect: 'none' },
+        { entity: 'switch.cooler', type3d: 'gesture', object_id: 'bed', effect: 'air', climate: { mode: 'cool' } },
+      ],
+    });
+    const { page, errors } = await open(
+      config,
+      fxStates({
+        'media_player.tv': { state: 'playing', attributes: {} },
+        'climate.split': { state: 'cool', attributes: { hvac_action: 'cooling' } },
+        'switch.stove': { state: 'off', attributes: {} },
+        'switch.cooler': { state: 'off', attributes: {} },
+      }),
+    );
+    // Four emitters: the notes of the tv, the air of the split, the stove and the cooler (none for the lamp).
+    assert.deepEqual(
+      (await fxLook(page)).emitters.map((e) => e.kind),
+      ['music', 'air', 'air', 'air'],
+    );
+    await fxIn(page, 0);
+    await fxIn(page, 1);
+    const R = await radiusOf(page);
+    const table = await worldBox(page, 'table'); // [min, max]
+    const sofa = await worldBox(page, 'sofa');
+    const look = await fxLook(page);
+    // Notes above the table, not above the whole room (the extent is that of the object, plus a little).
+    const notes = fxSeen(look, 'note0', 'note1');
+    assert.ok(notes.length >= 3);
+    for (const p of notes) {
+      assert.ok(p.x > table[0][0] - 0.05 * R && p.x < table[1][0] + 0.05 * R, 'over the table: ' + p.x);
+      assert.ok(p.z > table[0][2] - 0.05 * R && p.z < table[1][2] + 0.05 * R);
+      assert.ok(p.y >= table[1][1] && p.y < table[1][1] + 0.3 * R, 'from its top, up: ' + p.y);
+    }
+    const air = fxSeen(look, 'air');
+    assert.ok(air.length >= 3 && air.every((p) => p.b > 0.5 && p.r < 0.2), 'cold air from the split');
+    for (const p of air) {
+      assert.ok(p.x > sofa[0][0] - 0.05 * R && p.x < sofa[1][0] + 0.05 * R, 'over the sofa: ' + p.x);
+      assert.ok(p.y >= sofa[1][1]);
+    }
+    // A switch heats while it is on (orange), unless its mode is cool (blue).
+    await setIn(page, 'switch.stove', 'on');
+    await setIn(page, 'switch.cooler', 'on');
+    await fxIn(page, 2);
+    await fxIn(page, 3);
+    const both = await fxLook(page);
+    assert.deepEqual(
+      both.emitters.map((e) => e.air),
+      [null, 'cool', 'heat', 'cool'],
+    );
+    // The objects' own states keep working as before (the lamp is on, the tv is the one of the model).
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: Z letters over a person who sleeps: over their tracker, else their marker, else their room; their states',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = fxHouse({
+      rooms: [
+        { name: 'Living', object_id: 'floor_living' },
+        { name: 'Bedroom', object_id: 'floor_bed' },
+      ],
+      people: [
+        sleeper(),
+        sleeper({
+          entity: 'person.anna',
+          room: 'sensor.anna_room',
+          sleep_entity: 'input_boolean.night_anna',
+          sleep_states: ['night'],
+        }),
+        sleeper({
+          entity: 'person.luca',
+          room: undefined,
+          sleep_entity: 'sensor.luca_phone',
+          sleep_states: 'dnd, sleep',
+        }),
+      ],
+      markers: [{ entity: 'person.anna', position: [500, 150, 700] }],
+      entities: [
+        {
+          entity: 'person.mario',
+          type3d: 'tracker',
+          object_id: 'mario',
+          tracker: { sensor_x: 'sensor.mario_x', sensor_y: 'sensor.mario_y', scale: 1, unit: 'cm' },
+        },
+      ],
+    });
+    const { page, errors } = await open(
+      config,
+      sleepStates({
+        'person.anna': { state: 'home', attributes: {} },
+        'input_boolean.night_anna': { state: 'off', attributes: {} },
+        'sensor.anna_room': { state: 'Living', attributes: {} },
+        'person.luca': { state: 'home', attributes: {} },
+        'sensor.luca_phone': { state: 'normal', attributes: {} },
+        'sensor.mario_x': { state: '100', attributes: {} },
+        'sensor.mario_y': { state: '50', attributes: {} },
+      }),
+    );
+    const R = await radiusOf(page);
+    const zs = async (k) => fxSeen(await fxLook(page), 'sleep');
+    // Nobody sleeps: nothing is made to run, nothing is drawn.
+    let look = await fxLook(page);
+    assert.deepEqual(
+      look.emitters.map((e) => [e.kind, e.target]),
+      [
+        ['sleep', false],
+        ['sleep', false],
+        ['sleep', false],
+      ],
+    );
+    assert.equal(look.running, false);
+    assert.equal(look.layers.sleep.visible, false);
+    assert.equal(look.layers.sleep.particles, 9, 'three Z for each of three people');
+
+    // Mario sleeps: their tracker is there (the entity of the person is the one of a tracker): the Z
+    // letters are over it, to its right and up, and they follow it.
+    await until(page, () => window.__card._trackers._views[0].present, null, 'the tracker shows');
+    await setIn(page, 'binary_sensor.bed_mario', 'on');
+    await fxIn(page, 0);
+    const trackerAt = () =>
+      page.evaluate(() => {
+        const g = window.__card._trackers._views[0].group;
+        return { x: g.position.x, y: g.position.y, z: g.position.z };
+      });
+    const near = async () => {
+      const tr = await trackerAt();
+      const seen = await zs();
+      assert.equal(seen.length >= 2, true, 'Z letters are drawn: ' + seen.length);
+      for (const p of seen) {
+        assert.ok(
+          Math.hypot(p.x - tr.x, p.z - tr.z) < 0.12 * R,
+          'over the tracker: ' + Math.hypot(p.x - tr.x, p.z - tr.z),
+        );
+        assert.ok(p.y > tr.y + 150, 'above its head: ' + p.y);
+        assert.ok(p.y < tr.y + 150 + 45 + 0.3 * R);
+      }
+      return seen;
+    };
+    const seenA = await near();
+    assert.ok(seenA.length <= 3, 'three Z letters');
+    const sizes = new Set(seenA.map((p) => p.size.toFixed(2)));
+    assert.ok(sizes.size >= 2, 'bigger as they rise: ' + [...sizes]);
+    // The tracker moves: the letters go with it.
+    await setIn(page, 'sensor.mario_x', '-120');
+    await setIn(page, 'sensor.mario_y', '-90');
+    await until(
+      page,
+      () => {
+        const g = window.__card._trackers._views[0];
+        return g.group.position.distanceToSquared(g.target) < 0.5;
+      },
+      null,
+      'the tracker arrives',
+    );
+    await near();
+    // The tracker goes (nobody there): its letters hide with it.
+    await setIn(page, 'sensor.mario_x', 'unavailable');
+    await until(page, () => window.__card._trackers._views[0].opacity === 0, null, 'the tracker fades out');
+    await page.waitForTimeout(150);
+    assert.equal((await zs()).length, 0, 'no tracker, no letters');
+    await setIn(page, 'sensor.mario_x', '100');
+    await until(page, () => window.__card._trackers._views[0].opacity === 1, null, 'the tracker is back');
+    await page.waitForTimeout(150);
+    await near();
+    // Off: they go out and the loop stops.
+    await setIn(page, 'binary_sensor.bed_mario', 'off');
+    await fxOut(page);
+
+    // Anna has only a marker: the letters are over its point (the model's space). Her state is `night`, not on.
+    await setIn(page, 'input_boolean.night_anna', 'on');
+    await page.waitForTimeout(300);
+    assert.equal((await fxLook(page)).emitters[1].target, false, 'on is not one of her states');
+    await setIn(page, 'input_boolean.night_anna', 'night');
+    await fxIn(page, 1);
+    const marker = await page.evaluate(() => {
+      const v = new window.__card._camera.position.constructor(500, 150, 700).applyMatrix4(
+        window.__card._bboxmodel.matrixWorld,
+      );
+      return { x: v.x, y: v.y, z: v.z };
+    });
+    for (const p of await zs()) {
+      assert.ok(Math.hypot(p.x - marker.x, p.z - marker.z) < 0.12 * R, 'over the marker');
+      assert.ok(p.y > marker.y, 'above it');
+    }
+    // A marker with markers_show: no leaves her to her room, the living room.
+    await page.evaluate(() => {
+      window.__card._config = { ...window.__card._config, markers_show: 'no' };
+      window.__card._roomFx.update(true);
+    });
+    await setIn(page, 'input_boolean.night_anna', 'off');
+    await fxOut(page);
+    await setIn(page, 'input_boolean.night_anna', 'night');
+    await fxIn(page, 1);
+    const living = await roomBox(page, 'Living');
+    const inLiving = (await zs()).length;
+    assert.ok(inLiving >= 2);
+    for (const p of await zs()) {
+      assert.ok(p.x > living.minX - 0.1 * R && p.x < living.maxX + 0.1 * R, 'in the living room');
+      assert.ok(p.z > living.minZ - 0.1 * R && p.z < living.maxZ + 0.1 * R);
+      assert.ok(p.y > living.maxY);
+    }
+    // Her room entity changes: the Bedroom.
+    await setIn(page, 'sensor.anna_room', 'Bedroom');
+    await page.waitForTimeout(300);
+    const bedroom = await roomBox(page, 'Bedroom');
+    for (const p of await zs())
+      assert.ok(p.x > bedroom.minX - 0.1 * R, 'she is in the bedroom now: ' + p.x + ' / ' + bedroom.minX);
+    await setIn(page, 'input_boolean.night_anna', 'off');
+    await fxOut(page);
+
+    // Luca has no tracker, no marker and no room: nowhere to draw. His states are a text with commas.
+    await setIn(page, 'sensor.luca_phone', 'DND');
+    await page.waitForTimeout(300);
+    look = await fxLook(page);
+    assert.equal(look.emitters[2].target, true, 'dnd (any case) is one of his states');
+    assert.equal(look.layers.sleep.visible, false, 'no place for the letters');
+    assert.equal(look.running, false, 'no loop for letters that have nowhere to be');
+    await setIn(page, 'sensor.luca_phone', 'on'); // the usual states are replaced by his own
+    await page.waitForTimeout(200);
+    assert.equal((await fxLook(page)).emitters[2].target, false);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: without the options nothing is added to the scene, no button, no frame; with them and nothing to show, no loop and no frame',
+  { timeout: TIMEOUT },
+  async () => {
+    const inside = {
+      rooms: [{ name: 'Living', object_id: 'floor_living', climate: 'climate.living' }],
+      people: [{ entity: 'person.mario', room: 'sensor.mario_room' }],
+      entities: [{ entity: 'media_player.tv', type3d: 'image', object_id: 'tv_screen', image: { lumens: 2 } }],
+    };
+    const asks = {
+      rooms: [{ name: 'Living', object_id: 'floor_living', climate: 'climate.living', music: 'media_player.stereo' }],
+      people: [{ entity: 'person.mario', room: 'sensor.mario_room', sleep_entity: 'binary_sensor.bed_mario' }],
+    };
+    const count = async (config, extra = {}) => {
+      const { page, errors } = await open(
+        house({ shadow: 'no', ...config }),
+        sleepStates({
+          'media_player.stereo': { state: 'paused', attributes: {} },
+          'climate.living': { state: 'cool', attributes: { hvac_action: 'cooling' } },
+          ...extra,
+        }),
+      );
+      await page.waitForTimeout(300);
+      const seen = await page.evaluate(() => {
+        const card = window.__card;
+        let objects = 0;
+        card._scene.traverse(() => objects++);
+        const info = card._renderer.info;
+        return {
+          objects,
+          named: card._scene.children.map((c) => c.name).filter((n) => /room_fx/.test(n)),
+          running: card._roomFx.running,
+          animating: !!card._to_animate,
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+          button: !!card._zoommenu.querySelector('.f3d-room-fx-button'),
+          frame: info.render.frame,
+        };
+      });
+      await page.waitForTimeout(500);
+      seen.later = await frames(page);
+      assert.deepEqual(errors, []);
+      await page.close();
+      return seen;
+    };
+    // The options that are already there (a thermostat in a room, a person with a room) ask for nothing: the
+    // thermostat of a room is for its map, even while it cools.
+    const without = await count(inside);
+    const none = await count({ ...inside, people: [{ entity: 'person.mario' }] });
+    assert.deepEqual(without.named, [], 'no object');
+    assert.equal(without.running, false);
+    assert.equal(without.animating, false);
+    assert.equal(without.button, false, 'no button');
+    assert.equal(without.later, without.frame, 'no frame drawn');
+    assert.equal(none.button, false);
+    assert.equal(none.objects, without.objects);
+    // The options on, and nothing playing or sleeping: the objects are there, nothing runs.
+    const waiting = await count({ ...inside, ...asks });
+    assert.deepEqual(waiting.named, ['f3d_room_fx']);
+    assert.equal(waiting.running, false, 'nothing to show: no loop');
+    assert.equal(waiting.animating, false);
+    assert.equal(waiting.later, waiting.frame, 'and no frame drawn');
+    assert.equal(waiting.button, true, 'a button to turn them off');
+    assert.equal(waiting.objects, without.objects + 1 + 2 + 1, 'the group, the two notes and the Z letters');
+    // The ones asked for are the ones made: only the notes and the Z letters, not the air.
+    const { page, errors } = await open(house({ shadow: 'no', ...inside, ...asks }), sleepStates());
+    assert.deepEqual(
+      await page.evaluate(() => window.__card._scene.getObjectByName('f3d_room_fx').children.map((c) => c.name)),
+      ['f3d_room_fx_note0', 'f3d_room_fx_note1', 'f3d_room_fx_sleep'],
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: the button stops them all, remembered on the device, hidden in kiosk mode; the weather has its own',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = fxHouse({ people: [sleeper()] });
+    const playing = fxStates({
+      'climate.bed': { state: 'heat', attributes: { hvac_action: 'heating' } },
+      ...sleepStates({ 'binary_sensor.bed_mario': { state: 'on', attributes: {} } }),
+    });
+    const { page, errors } = await open(config, playing);
+    const button = () =>
+      page.evaluate(() => {
+        const b = window.__card._zoommenu.querySelector('.f3d-room-fx-button');
+        return (
+          b && {
+            pressed: b.getAttribute('aria-pressed'),
+            label: b.getAttribute('aria-label'),
+            off: b.classList.contains('off'),
+            icon: b.querySelector('ha-icon').getAttribute('icon'),
+          }
+        );
+      });
+    assert.deepEqual(await button(), {
+      pressed: 'true',
+      label: 'Room animations',
+      off: false,
+      icon: 'mdi:music-note',
+    });
+    // Music, warm air and a Z are all on at once.
+    await until(
+      page,
+      () => window.__card._roomFx._emitters.filter((e) => e.level === 1).length === 3,
+      null,
+      'three of them are in',
+    );
+    const on = await fxLook(page);
+    assert.deepEqual(
+      Object.entries(on.layers).map(([name, l]) => [name, l.visible]),
+      [
+        ['note0', true],
+        ['note1', true],
+        ['air', true],
+        ['sleep', true],
+      ],
+    );
+    await page.evaluate(() => window.__card._zoommenu.querySelector('.f3d-room-fx-button').click());
+    await fxOut(page, 'the button stops them all');
+    const off = await page.evaluate(() => {
+      const card = window.__card;
+      card._render();
+      return {
+        visible: Object.values(card._roomFx._layers).map((l) => l.points.visible),
+        points: card._renderer.info.render.points,
+        running: card._roomFx.running,
+        targets: card._roomFx._emitters.map((e) => e.target),
+      };
+    });
+    assert.deepEqual(off.visible, [false, false, false, false]);
+    assert.equal(off.points, 0);
+    assert.equal(off.running, false);
+    assert.deepEqual(off.targets, [true, false, true, true], 'the states still ask: only the button keeps them away');
+    assert.deepEqual(await button(), {
+      pressed: 'false',
+      label: 'Room animations',
+      off: true,
+      icon: 'mdi:music-note-off',
+    });
+    // Remembered on the device, as the folded boxes are.
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem(window.__card._boxes._collapseKey())),
+      '["room_fx"]',
+    );
+    await page.evaluate(() => {
+      window.__card._boxes._collapsed = undefined;
+      window.__card._roomFx.update(true);
+    });
+    assert.equal(await page.evaluate(() => window.__card._roomFx.running), false, 'still off');
+    // A new state doesn't turn them on.
+    await setIn(page, 'media_player.stereo', 'paused');
+    await setIn(page, 'media_player.stereo', 'playing');
+    assert.equal(await page.evaluate(() => window.__card._roomFx.running), false);
+    assert.equal(await page.evaluate(() => !!window.__card._zoommenu.querySelector('.f3d-weather-button')), false);
+    // On again: they come back.
+    await page.evaluate(() => window.__card._zoommenu.querySelector('.f3d-room-fx-button').click());
+    await until(page, () => window.__card._roomFx._emitters.filter((e) => e.level === 1).length === 3, null, 'back in');
+    assert.equal((await button()).off, false);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // The weather has its own button and its own memory: one off doesn't turn the other off.
+    const both = await open(
+      { ...config, weather: 'weather.home', weather_count: 0, weather_effects: 'yes' },
+      { ...playing, ...weatherStates('rainy') },
+    );
+    assert.deepEqual(
+      await both.page.evaluate(() => [
+        !!window.__card._zoommenu.querySelector('.f3d-weather-button'),
+        !!window.__card._zoommenu.querySelector('.f3d-room-fx-button'),
+      ]),
+      [true, true],
+    );
+    await fxIn(both.page);
+    await both.page.evaluate(() => window.__card._zoommenu.querySelector('.f3d-weather-button').click());
+    await both.page.waitForTimeout(300);
+    assert.deepEqual(
+      await both.page.evaluate(() => [window.__card._weatherFx.running, window.__card._roomFx.running]),
+      [false, true],
+      'the weather is off, the animations go on',
+    );
+    assert.deepEqual(both.errors, []);
+    await both.page.close();
+
+    // kiosk: yes has no buttons, and the animations run.
+    const kiosk = await open({ ...config, kiosk: 'yes' }, playing);
+    await fxIn(kiosk.page);
+    assert.equal(
+      await kiosk.page.evaluate(() => !!window.__card._zoommenu.querySelector('.f3d-room-fx-button')),
+      false,
+    );
+    assert.equal(await kiosk.page.evaluate(() => window.__card._roomFx.running), true);
+    assert.deepEqual(kiosk.errors, []);
+    await kiosk.page.close();
+  },
+);
+
+test(
+  'room animations: quality: low has fewer; max_fps and the light limit of 33 ms keep the frames; a card out of sight stops',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = (extra) => fxHouse({ people: [sleeper()], ...extra });
+    const playing = fxStates({
+      'climate.living': { state: 'cool', attributes: { hvac_action: 'cooling' } },
+      ...sleepStates({ 'binary_sensor.bed_mario': { state: 'on', attributes: {} } }),
+    });
+    const counts = async (extra) => {
+      const opened = await open(config(extra), playing);
+      const n = await opened.page.evaluate(() =>
+        Object.fromEntries(Object.entries(window.__card._roomFx._layers).map(([k, l]) => [k, l.position.length / 3])),
+      );
+      assert.deepEqual(opened.errors, []);
+      await opened.page.close();
+      return n;
+    };
+    const high = await counts({ quality: 'high' });
+    const low = await counts({ quality: 'low' });
+    // Six notes in two kinds, ten puffs of air for each of the two rooms that have it... here one is cooling
+    // but both have the particles; three Z.
+    assert.deepEqual(high, { note0: 3, note1: 3, air: 20, sleep: 3 });
+    assert.deepEqual(low, { note0: 2, note1: 1, air: 10, sleep: 2 });
+
+    // The frames drawn in a second, with the animations on: at most 30 (the light limit of 33 ms), and
+    // max_fps wins when it is lower.
+    const fps = async (extra) => {
+      const opened = await open(config(extra), playing);
+      await until(opened.page, () => window.__card._to_animate, null, 'the animations run the loop');
+      await opened.page.waitForTimeout(1500);
+      const result = await opened.page.evaluate(async () => {
+        const f0 = window.__card._renderer.info.render.frame;
+        const t0 = performance.now();
+        await new Promise((r) => setTimeout(r, 2000));
+        return (window.__card._renderer.info.render.frame - f0) / ((performance.now() - t0) / 1000);
+      });
+      assert.deepEqual(opened.errors, []);
+      await opened.page.close();
+      return result;
+    };
+    const normal = await fps({});
+    assert.ok(normal > 3, 'frames are drawn: ' + normal);
+    assert.ok(normal < 33, 'at most 30 a second with only the animations: ' + normal);
+    const ten = await fps({ max_fps: 10 });
+    assert.ok(ten > 4 && ten < 11, 'max_fps 10: ' + ten);
+    assert.ok((await fps({ quality: 'low' })) < 33, 'quality: low: at most 30');
+
+    // Out of sight: the loop stops and no frame is drawn; in sight it goes on.
+    const { page, errors } = await open(config(), playing);
+    await until(page, () => window.__card._to_animate, null, 'the loop runs');
+    await page.evaluate(() => {
+      window.__card._isVisible = false;
+      window.__card._startOrStopAnimationLoop();
+    });
+    assert.equal(await page.evaluate(() => window.__card._to_animate), false, 'out of sight: the loop stops');
+    const f = await frames(page);
+    await page.waitForTimeout(500);
+    assert.equal(await frames(page), f, 'out of sight: no frame');
+    await page.evaluate(() => {
+      window.__card._isVisible = true;
+      window.__card._startOrStopAnimationLoop();
+    });
+    assert.equal(await page.evaluate(() => window.__card._to_animate), true, 'in sight: the loop goes on');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: 20 changes of state leave the memory of the GPU and the scene as they were; a new card frees what the old one had',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(fxHouse({ people: [sleeper()] }), sleepStates(fxStates()));
+    const memory = () =>
+      page.evaluate(() => {
+        const card = window.__card;
+        card._render();
+        const info = card._renderer.info;
+        let objects = 0;
+        card._scene.traverse(() => objects++);
+        return {
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+          programs: info.programs.length,
+          objects,
+        };
+      });
+    const round = async (k) => {
+      const playing = k % 2 === 0;
+      await setIn(page, 'media_player.stereo', playing ? 'playing' : 'paused');
+      await setIn(page, 'climate.living', playing ? 'cool' : 'off', { hvac_action: playing ? 'cooling' : 'off' });
+      await setIn(page, 'climate.bed', playing ? 'heat' : 'off', { hvac_action: playing ? 'heating' : 'off' });
+      await setIn(page, 'binary_sensor.bed_mario', playing ? 'on' : 'off');
+      await page.evaluate(() => {
+        const fx = window.__card._roomFx;
+        for (let f = 0; f < 12; f++) fx.step(0.1);
+        window.__card._render();
+      });
+    };
+    // The first rounds make every program the animations need.
+    for (let k = 0; k < 2; k++) await round(k);
+    const first = await memory();
+    for (let k = 0; k < 20; k++) await round(k);
+    assert.deepEqual(await memory(), first, 'geometries, textures, programs and objects as before 20 changes');
+    assert.equal(first.textures > 0 && first.geometries > 0, true);
+
+    // A new card (the editor's reload, a new configuration): what the old scene had is freed, once, and
+    // the new one has one group of its own.
+    await page.evaluate(() => {
+      const card = window.__card;
+      window.__disposed = { geometries: 0, textures: 0, materials: 0 };
+      const group = card._scene.getObjectByName('f3d_room_fx');
+      group.children.forEach((points) => {
+        points.geometry.addEventListener('dispose', () => window.__disposed.geometries++);
+        points.material.addEventListener('dispose', () => window.__disposed.materials++);
+        points.material.map.addEventListener('dispose', () => window.__disposed.textures++);
+      });
+      window.__layers = group.children.length;
+    });
+    await page.evaluate(() => window.__card.rerender());
+    await page.waitForFunction(() => window.__card._modelready && window.__card._roomFx.enabled, null, {
+      timeout: 120000,
+    });
+    const freed = await page.evaluate(() => ({ ...window.__disposed, layers: window.__layers }));
+    assert.deepEqual(freed, { geometries: 4, textures: 4, materials: 4, layers: 4 }, 'all freed');
+    const groups = await page.evaluate(() => {
+      let n = 0;
+      window.__card._scene.traverse((o) => o.name === 'f3d_room_fx' && n++);
+      return n;
+    });
+    assert.equal(groups, 1, 'one group in the new scene');
+    // The new card works: the states are read again.
+    await setIn(page, 'media_player.stereo', 'playing');
+    await fxIn(page, 0);
+    assert.deepEqual(await fxLook(page).then((l) => l.emitters.map((e) => e.kind)), ['music', 'air', 'air', 'sleep']);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room animations: the notes and the Z letters of a hidden level hide with it, and come back with it',
+  { timeout: TIMEOUT },
+  async () => {
+    // The bedroom is on level 1: its music and its sleeper hide with it.
+    const config = fxHouse({
+      objfile: 'levels.obj',
+      rooms: [
+        { name: 'Living', object_id: 'floor_living', music: 'media_player.stereo' },
+        { name: 'Bedroom', object_id: 'floor_bed', music: 'media_player.bed_radio' },
+      ],
+      people: [sleeper()],
+      markers: [{ entity: 'person.mario', object_id: 'bed' }],
+    });
+    const { page, errors } = await open(
+      config,
+      sleepStates(
+        fxStates({
+          'media_player.bed_radio': { state: 'playing', attributes: {} },
+          'binary_sensor.bed_mario': { state: 'on', attributes: {} },
+        }),
+      ),
+    );
+    await until(page, () => window.__card._roomFx._emitters.every((e) => e.level === 1), null, 'all three are in');
+    const bedroom = await roomBox(page, 'Bedroom');
+    const where = async () => {
+      const look = await fxLook(page);
+      const inBed = (p) => p.x > bedroom.minX;
+      const seen = fxSeen(look, 'note0', 'note1', 'sleep');
+      return { upstairs: seen.filter(inBed).length, downstairs: seen.filter((p) => !inBed(p)).length };
+    };
+    let seen = await where();
+    assert.ok(seen.upstairs > 0 && seen.downstairs > 0, 'both floors: ' + JSON.stringify(seen));
+    // Only level 0: nothing in the bedroom (notes and Z letters), and the living room goes on.
+    await page.evaluate(() => window.__card._setVisibleLevel(0));
+    await page.waitForTimeout(300);
+    seen = await where();
+    assert.equal(seen.upstairs, 0, 'the level is hidden: its notes and letters too');
+    assert.ok(seen.downstairs > 0, 'the living room goes on');
+    // Only level 1: the living room's notes hide.
+    await page.evaluate(() => window.__card._setVisibleLevel(1));
+    await page.waitForTimeout(300);
+    seen = await where();
+    assert.equal(seen.downstairs, 0, 'the living room is hidden');
+    assert.ok(seen.upstairs > 0);
+    // The levels hidden and shown while nothing is on screen: the loop stops, and starts again with the level.
+    await page.evaluate(() => window.__card._setVisibleLevel(1));
+    await setIn(page, 'media_player.stereo', 'paused');
+    await setIn(page, 'media_player.bed_radio', 'paused');
+    await setIn(page, 'binary_sensor.bed_mario', 'off');
+    await fxOut(page);
+    await setIn(page, 'media_player.stereo', 'playing');
+    await page.evaluate(() => window.__card._setVisibleLevel(0));
+    await fxIn(page, 0);
+    assert.equal(await page.evaluate(() => window.__card._to_animate), true);
+    // The living room is hidden, the radio plays: with only the living room hidden, no loop for nothing.
+    await page.evaluate(() => window.__card._setVisibleLevel(1));
+    await until(page, () => !window.__card._roomFx.running, null, 'a hidden room runs nothing');
+    await still(page, 'and the loop stops');
+    await page.evaluate(() => window.__card._setVisibleLevel(-1));
+    await until(page, () => window.__card._roomFx.running, null, 'shown again: it runs again');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: the room has music and air, a person has sleep_entity and sleep_states, an entity has effect; they are written as the card reads them',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = fxHouse({
+      people: [{ entity: 'person.mario', sleep_entity: 'binary_sensor.bed_mario' }],
+      entities: [{ entity: 'media_player.tv', type3d: 'color', object_id: 'table' }],
+    });
+    const { page, errors } = await open(config, sleepStates(fxStates()));
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      const open = async (list, index) => {
+        ed._view = { list, index };
+        await ed.updateComplete;
+        const fields = {};
+        const forms = [...ed.shadowRoot.querySelectorAll('ha-form')];
+        forms.forEach((form) => {
+          const walk = (s) =>
+            s.forEach((x) =>
+              x.schema
+                ? walk(x.schema)
+                : (fields[x.name] = {
+                    label: form.computeLabel(x),
+                    help: form.computeHelper(x),
+                    selector: Object.keys(x.selector || {})[0],
+                    options: x.selector && x.selector.select && x.selector.select.options,
+                    multiple: !!(x.selector && x.selector.select && x.selector.select.multiple),
+                    value: form.data && form.data[x.name],
+                    form,
+                  }),
+            );
+          walk(form.schema);
+        });
+        const headings = [...ed.shadowRoot.querySelectorAll('.heading')].map((h) => h.textContent.trim());
+        return { fields, headings };
+      };
+      const change = async (field, value) => {
+        field.form.dispatchEvent(
+          new CustomEvent('value-changed', { detail: { value: { ...field.form.data, ...value } } }),
+        );
+        await ed.updateComplete;
+      };
+      const strip = (o) => Object.fromEntries(Object.entries(o).map(([k, { form, ...rest }]) => [k, rest]));
+      const room = await open('rooms', 0);
+      await change(room.fields.music, { music: 'media_player.kitchen', air: '' });
+      const roomAfter = JSON.parse(JSON.stringify(ed._config.rooms[0]));
+      const person = await open('people', 0);
+      await change(person.fields.sleep_states, { sleep_states: ['night', 'dnd'] });
+      const personAfter = JSON.parse(JSON.stringify(ed._config.people[0]));
+      const person2 = await open('people', 0);
+      await change(person2.fields.sleep_states, { sleep_states: [] });
+      const personEmpty = JSON.parse(JSON.stringify(ed._config.people[0]));
+      const entity = await open('entities', 0);
+      const effectShown = entity.fields.effect.value;
+      await change(entity.fields.effect, { effect: 'air' });
+      const entityAir = ed._config.entities[0].effect;
+      const entity2 = await open('entities', 0);
+      await change(entity2.fields.effect, { effect: 'none' });
+      const entityNone = 'effect' in ed._config.entities[0];
+      return {
+        room: { fields: strip(room.fields), headings: room.headings },
+        person: strip(person.fields),
+        entity: strip(entity.fields),
+        roomAfter,
+        personAfter,
+        personEmpty,
+        effectShown,
+        entityAir,
+        entityNone,
+      };
+    });
+    assert.equal(seen.room.fields.music.label, 'Music (media player)');
+    assert.equal(seen.room.fields.air.label, 'Air (climate)');
+    assert.match(seen.room.fields.music.help, /Notes rise/);
+    assert.match(seen.room.fields.air.help, /Cold \(blue\) or warm \(orange\)/);
+    assert.ok(seen.room.headings.includes('Animations in the room'), seen.room.headings.join(' | '));
+    assert.equal(seen.room.fields.music.selector, 'entity');
+    assert.equal(seen.room.fields.air.selector, 'entity');
+    assert.equal(seen.person.sleep_entity.label, 'Sleep entity');
+    assert.match(seen.person.sleep_entity.help, /Z letters/);
+    assert.equal(seen.person.sleep_states.label, 'Sleeping states');
+    assert.equal(seen.person.sleep_states.help, 'Default on, sleeping, asleep');
+    assert.equal(seen.person.sleep_states.multiple, true);
+    assert.deepEqual(
+      seen.person.sleep_states.options.map((o) => o.value),
+      ['on', 'sleeping', 'asleep'],
+    );
+    assert.equal(seen.person.sleep_entity.value, 'binary_sensor.bed_mario');
+    assert.equal(seen.entity.effect.label, 'Animation');
+    assert.deepEqual(
+      seen.entity.effect.options.map((o) => o.label),
+      ['None', 'Notes (media player)', 'Air (climate)'],
+    );
+    assert.equal(seen.effectShown, 'none', 'no animation shown as none');
+    assert.equal(seen.roomAfter.music, 'media_player.kitchen');
+    assert.equal('air' in seen.roomAfter, false, 'a field emptied leaves the configuration');
+    assert.deepEqual(seen.personAfter.sleep_states, ['night', 'dnd']);
+    assert.equal(seen.personAfter.sleep_entity, 'binary_sensor.bed_mario');
+    assert.equal('sleep_states' in seen.personEmpty, false, 'an empty list of states is the usual ones');
+    assert.equal(seen.entityAir, 'air');
+    assert.equal(seen.entityNone, false, 'none is the same as without the option');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

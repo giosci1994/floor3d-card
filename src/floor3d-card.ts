@@ -13,6 +13,7 @@ import { BoxesHost, CornerBoxes } from './corner-boxes';
 import { CameraOverlay, CamerasHost } from './camera-overlay';
 import { Environment, EnvironmentHost } from './environment';
 import { WEATHER_OFF_KEY, WeatherEffects, WeatherEffectsHost } from './weather-effects';
+import { ROOM_FX_OFF_KEY, RoomEffects, RoomEffectsHost } from './room-effects';
 import { RoomMaps, RoomsHost, RoomView } from './rooms';
 import { EntityHandler, EntityHost, onNewState } from './entity-types';
 import { Trackers } from './trackers';
@@ -154,6 +155,8 @@ export class Floor3dCard extends LitElement {
   private _env = new Environment(this._environmentHost());
   // weather_effects (weather-effects.ts): rain, snow, clouds, lightning and wind around the house.
   private _weatherFx = new WeatherEffects(this._weatherHost());
+  // Notes, cold and warm air and Z letters in the rooms (room-effects.ts): from rooms, entities and people.
+  private _roomFx = new RoomEffects(this._roomFxHost());
   // The walls in the way of the view: faded, or cut low (walls.ts).
   private _walls = new Walls(this._wallsHost());
   // The rooms coloured by a map, their labels, the Map menu and its legend (rooms.ts).
@@ -442,6 +445,7 @@ export class Floor3dCard extends LitElement {
     this._trackers.reset();
     this._env.reset();
     this._weatherFx.reset();
+    this._roomFx.reset();
 
     this._renderer.setAnimationLoop(null);
     this._resizeObserver.disconnect();
@@ -1438,6 +1442,7 @@ export class Floor3dCard extends LitElement {
           });
           this._env.update();
           this._weatherFx.update();
+          this._roomFx.update();
           this._boxes.subscribeWeather();
           this._renderBoxes();
           this._updateStateColors();
@@ -1795,6 +1800,7 @@ export class Floor3dCard extends LitElement {
       this._applyShadowBudget();
 
       this._roomMaps.init();
+      this._roomFx.init();
 
       this._walls.init();
 
@@ -2658,6 +2664,7 @@ export class Floor3dCard extends LitElement {
   // of a basement that reach a little above the ground kept the ground over it.
   private _showWithLevels(): void {
     this._texts.showLevels();
+    this._roomFx.update();
     this._env.followLevels(this._levels, (level) => this._levelShown(level));
   }
 
@@ -3104,6 +3111,49 @@ export class Floor3dCard extends LitElement {
     };
   }
 
+  // What the animations of the rooms read of the card: the model, the rooms, the objects of the entities, and
+  // the button that turns them off on this device (remembered with the folded boxes).
+  private _roomFxHost(): RoomEffectsHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    return {
+      get config() {
+        return card._config;
+      },
+      get hass() {
+        return card._hass;
+      },
+      get scene() {
+        return card._scene;
+      },
+      get model() {
+        return card._bboxmodel;
+      },
+      get camera() {
+        return card._camera;
+      },
+      get modelRadius() {
+        return card._modelRadius;
+      },
+      get lowQuality() {
+        return card._lowQuality;
+      },
+      room: (name) => card._roomMaps.find(name),
+      objects: (index) =>
+        ((card._object_ids[index] && card._object_ids[index].objects) || [])
+          .map((o) => card._object(o.object_id))
+          .filter((o) => !!o),
+      object: (name) => card._object(name),
+      levelShown: (level) => card._levelShown(level),
+      num: (value, fallback) => card._num(value, fallback),
+      animate: () => card._startOrStopAnimationLoop(),
+      scheduleRender: () => card._scheduleRender(),
+      isOff: () => card._boxes.isCollapsed(ROOM_FX_OFF_KEY),
+      setOff: (off) => card._boxes.setCollapsed(ROOM_FX_OFF_KEY, off),
+      t: (key) => card._t(key),
+    };
+  }
+
   // --- Walls (walls.ts) ----------------------------------------------------------------------------
 
   // What the walls read of the card.
@@ -3248,7 +3298,7 @@ export class Floor3dCard extends LitElement {
   private _renderMenus(): void {
     if (this._zoommenu)
       render(
-        html`${this._getZoomMenu()}${this._roomMaps.menu()}${this._cameras.button(() => this._renderMenus())}${this._weatherFx.button(() => this._renderMenus())}`,
+        html`${this._getZoomMenu()}${this._roomMaps.menu()}${this._cameras.button(() => this._renderMenus())}${this._weatherFx.button(() => this._renderMenus())}${this._roomFx.button(() => this._renderMenus())}`,
         this._zoommenu,
       );
     this._boxes.place();
@@ -3577,7 +3627,8 @@ export class Floor3dCard extends LitElement {
       this._walls.fading ||
       this._alarmPulse ||
       this._roomAlarms ||
-      this._weatherFx.running
+      this._weatherFx.running ||
+      this._roomFx.running
     );
   }
 
@@ -3625,6 +3676,7 @@ export class Floor3dCard extends LitElement {
     this._showers.animate(clockDelta * 60);
     this._walls.step(clockDelta);
     this._weatherFx.step(clockDelta, now);
+    this._roomFx.step(clockDelta);
 
     updateTweens();
 
@@ -3646,7 +3698,12 @@ export class Floor3dCard extends LitElement {
     const throttled =
       light &&
       now - this._lastRenderTime < LIGHT_ANIMATION_FRAME_MS &&
-      (showering || this._alarmPulse || this._roomAlarms || this._trackers.needAnimation() || this._weatherFx.running);
+      (showering ||
+        this._alarmPulse ||
+        this._roomAlarms ||
+        this._trackers.needAnimation() ||
+        this._weatherFx.running ||
+        this._roomFx.running);
     if (!throttled && (this._isVisible || this._needsAnimationLoop())) {
       this._lastRenderTime = now;
       this._render();

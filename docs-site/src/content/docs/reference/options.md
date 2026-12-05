@@ -86,7 +86,7 @@ Each box has `*_position` (`top-left`, `top-right`, `bottom-left` or `bottom-rig
 | `energy_plugs` | the power sensors of the rooms | The plugs to rank. |
 | `energy_top` | `3` | The plugs shown. |
 | `energy_position`, `energy_show` | `bottom-left`, `yes` | |
-| `people` | | The people of the house, with an optional `room` entity. |
+| `people` | | The people of the house, with an optional `room` entity, and `sleep_entity` (with `sleep_states`) for the [Z letters](/floor3d-card/features/room-animations/#z-letters-over-a-person) over a person who sleeps. |
 | `people_position`, `people_show` | `top-left`, `yes` | |
 | `alarm_panel` | | An `alarm_control_panel`. |
 | `alarm_panel_position`, `alarm_panel_show` | `top-right`, `yes` | |
@@ -150,7 +150,7 @@ See [Taps](/floor3d-card/entities/overview/#taps).
 | `open_color` | `#ffb020` | Their colour. |
 | `alarm_entity` | | An alarm panel: armed, the open doors turn red. |
 | `alarm_color` | `#ff3b30` | Their colour then. |
-| `rooms` | | The rooms, their floors and their sensors. |
+| `rooms` | | The rooms, their floors and their sensors; `music` and `air` for the [animations in the rooms](/floor3d-card/features/room-animations/). |
 | `maps` | | The colours of the maps, and new maps. |
 | `room_colors` | `none` | The map when the card opens. |
 | `presence_color` | `#34d399` | The colour of presence. |

@@ -64,6 +64,7 @@ import {
   markerSchema,
   markerPlaceSchema,
   roomAlarmsSchema,
+  roomEffectsSchema,
   roomSchema,
   roomSensorsSchema,
   typeSchema,
@@ -153,6 +154,7 @@ function entityToForm(entity: any): any {
 
 function entityFromForm(data: any, original: any): any {
   const entity = dropEmpty({ ...data });
+  if (entity.effect === 'none') delete entity.effect; // no animation is the same as without the option
   Object.entries(BLOCK_SWITCHES).forEach(([block, switches]) => {
     if (isObject(entity[block])) entity[block] = switchesFromForm(entity[block], (original || {})[block], switches);
   });
@@ -998,9 +1000,11 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     else if (list === 'zoom_areas') content = this._renderZoom(index, item, set);
     else if (list === 'maps') content = this._renderMap(item, set);
     else if (list === 'people')
-      content = this._form(personSchema(), isObject(item) ? item : { entity: item }, (value) =>
-        set(dropEmpty({ ...value })),
-      );
+      content = this._form(personSchema(), isObject(item) ? item : { entity: item }, (value) => {
+        const next = dropEmpty({ ...value });
+        if (Array.isArray(next.sleep_states) && next.sleep_states.length === 0) delete next.sleep_states;
+        set(next);
+      });
     else if (list === 'cameras') content = this._renderCamera(index, isObject(item) ? item : { entity: item }, set);
     else if (list === 'markers') content = this._renderMarker(index, isObject(item) ? item : { entity: item }, set);
     else content = this._renderRoom(index, item, set);
@@ -1050,7 +1054,9 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     };
     const objects = this._objectOptions();
     return [
-      this._form(entitySchema(), entityToForm(entity), (value) => onChange(entityFromForm(value, entity))),
+      this._form(entitySchema(), { ...entityToForm(entity), effect: entity.effect ?? 'none' }, (value) =>
+        onChange(entityFromForm(value, entity)),
+      ),
       this._objectRow(
         ['entities', index, 'object_id'],
         [{ ...objectField('object_id', objects), helper_key: 'object_id_entity' }],
@@ -1282,6 +1288,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       this._objectRow(['rooms', index, 'object_id'], roomSchema(this._objectOptions()), data, onChange),
       this._form(roomSensorsSchema(custom), data, onChange, this._t('headings.map_sensors')),
       this._form(roomAlarmsSchema(), data, onChange, this._t('headings.alarms_climate')),
+      this._form(roomEffectsSchema(), data, onChange, this._t('headings.room_effects')),
     ];
   }
 
