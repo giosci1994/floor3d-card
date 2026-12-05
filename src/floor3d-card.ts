@@ -3641,12 +3641,12 @@ export class Floor3dCard extends LitElement {
       this._invalidateShadows();
     }
 
-    // Trackers and the shower do not need every frame of the display (the last one is always drawn).
+    // Trackers, the shower and the weather do not need every frame of the display (the last one is always drawn).
     const light = !rotating && !tweening;
     const throttled =
       light &&
       now - this._lastRenderTime < LIGHT_ANIMATION_FRAME_MS &&
-      (showering || this._alarmPulse || this._roomAlarms || this._trackers.needAnimation());
+      (showering || this._alarmPulse || this._roomAlarms || this._trackers.needAnimation() || this._weatherFx.running);
     if (!throttled && (this._isVisible || this._needsAnimationLoop())) {
       this._lastRenderTime = now;
       this._render();
