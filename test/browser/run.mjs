@@ -4580,8 +4580,8 @@ test(
     assert.deepEqual(errors, []);
     await page.close();
 
-    // Without click: an object with a tap_action answers to a tap, and its double click doesn't run the
-    // action of its type; one without still runs it on a double click, and not on a tap.
+    // Without click: the new taps wait for click: yes. An object with a tap_action does nothing on a tap,
+    // and a double click runs the action of its type, as in 2.14.0; the same for one without.
     ({ page, errors } = await watch({
       entities: [
         { entity: 'light.lamp_6', type3d: 'light', object_id: 'floor_bed', tap_action: { action: 'toggle' } },
@@ -4594,15 +4594,11 @@ test(
       ],
     }));
     await page.mouse.click(...(await at(page, 'floor_bed')));
-    assert.deepEqual(await seen(page), {
-      acts: [{ config: { entity: 'light.lamp_6', tap_action: { action: 'toggle' } }, action: 'tap' }],
-      info: [],
-      calls: [],
-    });
-    await reset(page);
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [], info: [], calls: [] }, 'no tap_action without click');
     await page.mouse.dblclick(...(await at(page, 'floor_bed')));
-    assert.deepEqual((await seen(page)).calls, [], 'a double click does not toggle the light on top of its tap_action');
-    assert.equal((await seen(page)).acts.length, 2, 'two taps');
+    assert.deepEqual((await seen(page)).acts, [], 'no hass-action without click');
+    assert.deepEqual((await seen(page)).calls, [['light', 'toggle', { entity_id: 'light.lamp_6' }]]);
     await reset(page);
     spot = await at(page, 'floor_living');
     await page.mouse.click(...spot);

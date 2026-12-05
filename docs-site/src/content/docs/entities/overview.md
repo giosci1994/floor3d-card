@@ -89,7 +89,7 @@ entities:
         entity_id: light.kitchen
 ```
 
-- An entity with a `tap_action` or a `double_tap_action` answers to a **single tap**, with or without `click: yes`, and a double click on it no longer runs the action of its type. The other entities keep their taps (the double click, or the tap with `click: yes`).
+- `tap_action` and `double_tap_action` work with `click: yes`, like the other taps on the model: then an entity with one of them answers to a **single tap**, and a double click on it no longer runs the action of its type. With `click` off they are ignored and the entity keeps the double click of its type. `hold_action` works in both cases, like `long_press_action`.
 - Without `tap_action` the tap is `action`, and without `hold_action` the long press is `long_press_action`, as before: a configuration without the new options behaves as in 2.14.0. `action: none` does nothing, and not even `action` runs then.
 - With a `double_tap_action` a single tap on the object **waits a quarter of a second** to see if a second one comes. Objects without it answer at once.
 - In the editor with the choice of an object (`selectionMode`) the taps only select, as before.

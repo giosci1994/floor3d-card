@@ -747,7 +747,7 @@ export class Floor3dCard extends LitElement {
     if (tap.long || performance.now() - tap.t >= 500) return;
     const intersects = this._getintersect(tap.x, tap.y);
     const entity = this._entityAt(intersects);
-    // An object with a tap_action or a double_tap_action answers to a tap whatever click says.
+    // With click: yes, an object with a tap_action or a double_tap_action runs its own taps.
     if (entity && this._hasOwnTap(entity)) this._ownTap(entity, intersects);
     else if (this._config.click == 'yes' || this._selectionModeEnabled) this._firEvent(intersects);
   }
@@ -766,7 +766,9 @@ export class Floor3dCard extends LitElement {
     return config && typeof config === 'object' && typeof config.action === 'string' ? config : undefined;
   }
 
+  // Only with click: yes, like the other taps on the model; with click off the card does what 2.14 did.
   private _hasOwnTap(entity: EntityConfig): boolean {
+    if (this._config.click != 'yes') return false;
     return !!(this._haAction(entity, 'tap') || this._haAction(entity, 'double_tap'));
   }
 
