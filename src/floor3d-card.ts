@@ -12,6 +12,7 @@ import { cardStyles } from './styles';
 import { BoxesHost, CornerBoxes } from './corner-boxes';
 import { CameraOverlay, CamerasHost } from './camera-overlay';
 import { Environment, EnvironmentHost } from './environment';
+import { WEATHER_OFF_KEY, WeatherEffects, WeatherEffectsHost } from './weather-effects';
 import { RoomMaps, RoomsHost, RoomView } from './rooms';
 import { EntityHandler, EntityHost, onNewState } from './entity-types';
 import { Trackers } from './trackers';
@@ -151,6 +152,8 @@ export class Floor3dCard extends LitElement {
   private _levelMiddles?: number[]; // the middle of the height of each level (see _levelsUpTo)
   // Torch, sky light, sun, sky behind the canvas and ground (environment.ts).
   private _env = new Environment(this._environmentHost());
+  // weather_effects (weather-effects.ts): rain, snow, clouds, lightning and wind around the house.
+  private _weatherFx = new WeatherEffects(this._weatherHost());
   // The walls in the way of the view: faded, or cut low (walls.ts).
   private _walls = new Walls(this._wallsHost());
   // The rooms coloured by a map, their labels, the Map menu and its legend (rooms.ts).
@@ -438,6 +441,7 @@ export class Floor3dCard extends LitElement {
     this._textureUnits = undefined;
     this._trackers.reset();
     this._env.reset();
+    this._weatherFx.reset();
 
     this._renderer.setAnimationLoop(null);
     this._resizeObserver.disconnect();
@@ -1433,6 +1437,7 @@ export class Floor3dCard extends LitElement {
             }
           });
           this._env.update();
+          this._weatherFx.update();
           this._boxes.subscribeWeather();
           this._renderBoxes();
           this._updateStateColors();
@@ -1785,6 +1790,7 @@ export class Floor3dCard extends LitElement {
       }
 
       this._env.init();
+      this._weatherFx.init();
 
       this._applyShadowBudget();
 
@@ -3065,6 +3071,39 @@ export class Floor3dCard extends LitElement {
     };
   }
 
+  // What the weather effects read of the card: the model, the states, and the button that turns them off
+  // on this device (remembered with the folded boxes).
+  private _weatherHost(): WeatherEffectsHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    return {
+      get config() {
+        return card._config;
+      },
+      get hass() {
+        return card._hass;
+      },
+      get scene() {
+        return card._scene;
+      },
+      get model() {
+        return card._bboxmodel;
+      },
+      get modelRadius() {
+        return card._modelRadius;
+      },
+      get lowQuality() {
+        return card._lowQuality;
+      },
+      num: (value, fallback) => card._num(value, fallback),
+      animate: () => card._startOrStopAnimationLoop(),
+      scheduleRender: () => card._scheduleRender(),
+      isOff: () => card._boxes.isCollapsed(WEATHER_OFF_KEY),
+      setOff: (off) => card._boxes.setCollapsed(WEATHER_OFF_KEY, off),
+      t: (key) => card._t(key),
+    };
+  }
+
   // --- Walls (walls.ts) ----------------------------------------------------------------------------
 
   // What the walls read of the card.
@@ -3209,7 +3248,7 @@ export class Floor3dCard extends LitElement {
   private _renderMenus(): void {
     if (this._zoommenu)
       render(
-        html`${this._getZoomMenu()}${this._roomMaps.menu()}${this._cameras.button(() => this._renderMenus())}`,
+        html`${this._getZoomMenu()}${this._roomMaps.menu()}${this._cameras.button(() => this._renderMenus())}${this._weatherFx.button(() => this._renderMenus())}`,
         this._zoommenu,
       );
     this._boxes.place();
@@ -3537,7 +3576,8 @@ export class Floor3dCard extends LitElement {
       this._trackers.needAnimation() ||
       this._walls.fading ||
       this._alarmPulse ||
-      this._roomAlarms
+      this._roomAlarms ||
+      this._weatherFx.running
     );
   }
 
@@ -3584,6 +3624,7 @@ export class Floor3dCard extends LitElement {
     // Step proportional to elapsed time (60 fps = 1 step), capped after long pauses.
     this._showers.animate(clockDelta * 60);
     this._walls.step(clockDelta);
+    this._weatherFx.step(clockDelta, now);
 
     updateTweens();
 

@@ -5346,3 +5346,683 @@ test(
     await page.close();
   },
 );
+
+// --- The weather in 3D (weather_effects, 2.16.0) --------------------------------------------------
+
+// A card with the weather entity and the effects on, and states for a condition.
+const weatherHouse = (extra = {}) =>
+  house({ shadow: 'no', weather: 'weather.home', weather_count: 0, weather_effects: 'yes', ...extra });
+const weatherStates = (state = 'rainy', attributes = {}) =>
+  states({ 'weather.home': { state, attributes: { temperature: 12, supported_features: 1, ...attributes } } });
+const setWeather = (page, state, attributes) =>
+  page.evaluate(([state, attributes]) => window.__setState('weather.home', state, attributes), [state, attributes]);
+const frames = (page) => page.evaluate(() => window.__card._renderer.info.render.frame);
+
+// The box of the house on the floor plane, from the geometry of the model (not from what the card
+// computes), and the same page function for every test.
+const HOUSE_BOX = () => {
+  const card = window.__card;
+  const v = card._camera.position.clone();
+  const box = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, maxY: -Infinity };
+  card._bboxmodel.updateMatrixWorld(true);
+  card._bboxmodel.traverse((o) => {
+    if (!o.isMesh) return;
+    o.geometry.computeBoundingBox();
+    const b = o.geometry.boundingBox;
+    for (const x of [b.min.x, b.max.x])
+      for (const y of [b.min.y, b.max.y])
+        for (const z of [b.min.z, b.max.z]) {
+          v.set(x, y, z).applyMatrix4(o.matrixWorld);
+          box.minX = Math.min(box.minX, v.x);
+          box.maxX = Math.max(box.maxX, v.x);
+          box.minZ = Math.min(box.minZ, v.z);
+          box.maxZ = Math.max(box.maxZ, v.z);
+          box.maxY = Math.max(box.maxY, v.y);
+        }
+  });
+  return box;
+};
+
+test(
+  'weather_effects: rain falls around the house and never in it or over its roof; sunny has none; the loop runs only with an effect',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(weatherHouse(), weatherStates('rainy'));
+    await until(
+      page,
+      () => window.__card._weatherFx.running && window.__card._to_animate,
+      null,
+      'the rain runs the loop',
+    );
+    const rain = await page.evaluate((boxFn) => {
+      const card = window.__card;
+      const fx = card._weatherFx;
+      const box = eval('(' + boxFn + ')')();
+      const inHouse = (x, z) => x > box.minX && x < box.maxX && z > box.minZ && z < box.maxZ;
+      const pos = fx._rainPos;
+      const sides = { north: 0, south: 0, west: 0, east: 0 };
+      let drops = 0;
+      let inside = 0;
+      let highest = -Infinity;
+      const t0 = performance.now();
+      for (let f = 0; f < 400; f++) {
+        fx.step(1 / 60, t0 + f * 16.7);
+        for (let i = 0; i < fx._rainActive; i++) {
+          for (const k of [i * 6, i * 6 + 3]) {
+            drops++;
+            if (inHouse(pos[k], pos[k + 2])) inside++;
+            highest = Math.max(highest, pos[k + 1]);
+          }
+          const x = pos[i * 6];
+          const z = pos[i * 6 + 2];
+          if (z < box.minZ) sides.north++;
+          else if (z > box.maxZ) sides.south++;
+          else if (x < box.minX) sides.west++;
+          else if (x > box.maxX) sides.east++;
+        }
+      }
+      card._render();
+      const info = card._renderer.info.render;
+      return {
+        active: fx._rainActive,
+        total: fx._rainState.length / 4,
+        drops,
+        inside,
+        sides,
+        overRoof: highest > box.maxY,
+        lines: info.lines,
+        points: info.points,
+        named: !!card._scene.getObjectByName('f3d_weather'),
+        visible: fx._rain.visible,
+      };
+    }, HOUSE_BOX.toString());
+    assert.equal(rain.named, true);
+    assert.equal(rain.visible, true);
+    assert.ok(rain.active > 0 && rain.active < rain.total, 'rainy is a part of the drops: ' + rain.active);
+    assert.ok(rain.drops > 100000, 'drops were checked: ' + rain.drops);
+    assert.equal(rain.inside, 0, 'no drop, head or tail, inside the box of the house');
+    for (const [side, count] of Object.entries(rain.sides)) assert.ok(count > 1000, 'drops on the ' + side + ' side');
+    assert.equal(rain.overRoof, true, 'the rain starts above the roof, beside the house');
+    assert.ok(rain.lines > 0, 'the drops are drawn: ' + rain.lines);
+
+    // The drops are cut inside the house by the planes too (a fragment inside it isn't drawn).
+    const clip = await page.evaluate(() => {
+      const m = window.__card._weatherFx._rain.material;
+      return { planes: m.clippingPlanes.length, intersection: m.clipIntersection };
+    });
+    assert.deepEqual(clip, { planes: 4, intersection: true });
+
+    // Sunny: nothing is drawn, nothing is made to run.
+    await setWeather(page, 'sunny');
+    await still(page, 'the loop stops with the sun');
+    const sunny = await page.evaluate(() => {
+      const card = window.__card;
+      card._render();
+      const info = card._renderer.info.render;
+      const group = card._scene.getObjectByName('f3d_weather');
+      return {
+        running: card._weatherFx.running,
+        visible: group.children.map((c) => c.visible),
+        lines: info.lines,
+        points: info.points,
+        animating: card._to_animate,
+      };
+    });
+    assert.deepEqual(sunny.visible, [false, false, false, false], 'no particles with sunny');
+    assert.equal(sunny.lines + sunny.points, 0, 'nothing drawn with sunny');
+    assert.equal(sunny.running, false);
+    assert.equal(sunny.animating, false);
+    await page.waitForTimeout(300); // the one frame that clears the drops is drawn
+    const before = await frames(page);
+    await page.waitForTimeout(600);
+    assert.equal(await frames(page), before, 'sunny: no frame is drawn, the loop is still');
+    // The rain again.
+    await setWeather(page, 'rainy');
+    await until(page, () => window.__card._to_animate, null, 'the rain runs the loop again');
+    const f1 = await frames(page);
+    await until(page, (f) => window.__card._renderer.info.render.frame > f + 3, f1, 'frames are drawn');
+    // A card out of sight draws nothing: the loop stops, and goes on when it is seen.
+    await page.evaluate(() => {
+      window.__card._isVisible = false;
+      window.__card._startOrStopAnimationLoop();
+    });
+    assert.equal(await page.evaluate(() => window.__card._to_animate), false, 'out of sight: the loop stops');
+    const f2 = await frames(page);
+    await page.waitForTimeout(500);
+    assert.equal(await frames(page), f2, 'out of sight: no frame');
+    await page.evaluate(() => {
+      window.__card._isVisible = true;
+      window.__card._startOrStopAnimationLoop();
+    });
+    assert.equal(await page.evaluate(() => window.__card._to_animate), true, 'in sight: the loop goes on');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'weather_effects: with the option off nothing is added to the scene and nothing is drawn; the same states with it on add one object',
+  { timeout: TIMEOUT },
+  async () => {
+    const count = async (config, state = 'rainy') => {
+      const { page, errors } = await open(config, weatherStates(state));
+      await page.waitForTimeout(300);
+      const seen = await page.evaluate(() => {
+        const card = window.__card;
+        let objects = 0;
+        card._scene.traverse(() => objects++);
+        const info = card._renderer.info;
+        return {
+          objects,
+          named: card._scene.children.map((c) => c.name).filter((n) => /weather/.test(n)),
+          running: card._weatherFx.running,
+          animating: !!card._to_animate,
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+          button: !!card._zoommenu.querySelector('.f3d-weather-button'),
+          frame: info.render.frame,
+        };
+      });
+      await page.waitForTimeout(500);
+      seen.later = await frames(page);
+      assert.deepEqual(errors, []);
+      await page.close();
+      return seen;
+    };
+    const missing = await count(house({ shadow: 'no', weather: 'weather.home', weather_count: 0 }));
+    const off = await count(weatherHouse({ weather_effects: 'no' }));
+    const on = await count(weatherHouse());
+    for (const [name, seen] of [
+      ['option missing', missing],
+      ['option no', off],
+    ]) {
+      assert.deepEqual(seen.named, [], name + ': no object of the weather');
+      assert.equal(seen.running, false, name);
+      assert.equal(seen.animating, false, name + ': no loop for rain that is not wanted');
+      assert.equal(seen.button, false, name + ': no button');
+      assert.equal(seen.later, seen.frame, name + ': no frame drawn');
+    }
+    assert.equal(off.objects, missing.objects, 'the same scene as without the option');
+    assert.equal(off.geometries, missing.geometries);
+    assert.equal(off.textures, missing.textures);
+    assert.deepEqual(on.named, ['f3d_weather']);
+    assert.equal(on.objects, missing.objects + 5, 'the group and its four objects');
+    assert.equal(on.running, true);
+    assert.equal(on.button, true, 'a button to turn them off');
+  },
+);
+
+test(
+  'weather_effects: sunny draws none, snow falls slower than rain, and a storm has clouds and lightning',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(weatherHouse(), weatherStates('rainy'));
+    // How fast the drops or the flakes fall, in radii of the house per second, over one step.
+    const fall = (kind) =>
+      page.evaluate((kind) => {
+        const card = window.__card;
+        const fx = card._weatherFx;
+        const rain = kind === 'rain';
+        const array = rain ? fx._rainState : fx._snowPos;
+        const stride = rain ? 4 : 3;
+        const n = rain ? fx._rainActive : fx._snowActive;
+        const before = array.slice(0, n * stride);
+        fx.step(0.05, performance.now());
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < n; i++) {
+          const dy = before[i * stride + 1] - array[i * stride + 1];
+          if (dy > 0 && dy < fx._radius * 0.5) {
+            sum += dy;
+            count++;
+          }
+        }
+        return { speed: sum / count / 0.05 / fx._radius, count, active: n };
+      }, kind);
+    const rain = await fall('rain');
+    await setWeather(page, 'snowy');
+    await until(page, () => window.__card._weatherFx._snowActive > 0, null, 'snow');
+    const snow = await fall('snow');
+    assert.ok(rain.count > 100 && snow.count > 100, 'drops and flakes were measured');
+    assert.ok(snow.speed > 0.05, 'the snow falls: ' + snow.speed);
+    assert.ok(snow.speed < rain.speed / 4, `the snow is slower than the rain: ${snow.speed} and ${rain.speed}`);
+    const snowy = await page.evaluate(() => {
+      const fx = window.__card._weatherFx;
+      return [fx._snow.visible, fx._rain.visible, fx._clouds.visible, fx._bolt.visible];
+    });
+    assert.deepEqual(snowy, [true, false, true, false], 'snow and clouds, no rain');
+    // Mixed: both.
+    await setWeather(page, 'snowy-rainy');
+    const mixed = await page.evaluate(() => [
+      window.__card._weatherFx._snow.visible,
+      window.__card._weatherFx._rain.visible,
+    ]);
+    assert.deepEqual(mixed, [true, true]);
+    // Pouring: more drops than rainy.
+    await setWeather(page, 'pouring');
+    const pouring = await page.evaluate(() => window.__card._weatherFx._rainActive);
+    await setWeather(page, 'rainy');
+    assert.ok(pouring > (await page.evaluate(() => window.__card._weatherFx._rainActive)), 'pouring rains harder');
+    // Clouds without rain: cloudy has more than partlycloudy.
+    await setWeather(page, 'partlycloudy');
+    const partly = await page.evaluate(() => {
+      const fx = window.__card._weatherFx;
+      return { clouds: fx._cloudsActive, rain: fx._rain.visible, snow: fx._snow.visible, running: fx.running };
+    });
+    await setWeather(page, 'cloudy');
+    const cloudy = await page.evaluate(() => window.__card._weatherFx._cloudsActive);
+    assert.ok(
+      partly.clouds > 0 && partly.clouds < cloudy,
+      `${partly.clouds} clouds when partly cloudy, ${cloudy} when cloudy`,
+    );
+    assert.deepEqual([partly.rain, partly.snow, partly.running], [false, false, true]);
+    // Lightning: a strike is made now and then, in the ring, from the clouds to the ground.
+    await setWeather(page, 'lightning-rainy');
+    const strike = await page.evaluate((boxFn) => {
+      const card = window.__card;
+      const fx = card._weatherFx;
+      const box = eval('(' + boxFn + ')')();
+      const out = { strikes: 0, levels: [], inside: 0, boltOn: false, flash: 0 };
+      let now = 1000;
+      for (let f = 0; f < 3000; f++) {
+        const before = fx._strikeStart;
+        fx.step(1 / 60, now);
+        now += 1000 / 60;
+        if (fx._strikeStart !== before) {
+          out.strikes++;
+          const p = fx._boltPos;
+          for (let k = 0; k < p.length; k += 3)
+            if (p[k] > box.minX && p[k] < box.maxX && p[k + 2] > box.minZ && p[k + 2] < box.maxZ) out.inside++;
+          out.top = p[1];
+          out.bottom = p[p.length - 2];
+        }
+        if (fx._bolt.visible) {
+          out.boltOn = true;
+          out.levels.push(fx._bolt.material.opacity);
+          out.flash = Math.max(out.flash, fx._flash);
+        }
+      }
+      return out;
+    }, HOUSE_BOX.toString());
+    assert.ok(strike.strikes >= 5 && strike.strikes <= 40, '50 seconds of storm: ' + strike.strikes + ' strikes');
+    assert.equal(strike.inside, 0, 'no point of a bolt over the house');
+    assert.ok(strike.top > strike.bottom + 100 && strike.bottom < 1, 'the bolt goes down to the ground');
+    assert.equal(strike.boltOn, true);
+    assert.ok(strike.flash > 0.9, 'a bright flash');
+    // Rain, clouds and lightning together; rainy alone has none of the lightning.
+    await setWeather(page, 'rainy');
+    assert.equal(await page.evaluate(() => window.__card._weatherFx._look.lightning), false);
+    // Sunny, clear night and the rest: nothing.
+    for (const nothing of ['sunny', 'clear-night', 'fog', 'windy', 'unavailable']) {
+      await setWeather(page, nothing);
+      const seen = await page.evaluate(() => {
+        const fx = window.__card._weatherFx;
+        return [fx._rain.visible, fx._snow.visible, fx._clouds.visible, fx._bolt.visible, fx.running];
+      });
+      assert.deepEqual(seen, [false, false, false, false, false], nothing + ' draws nothing');
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'weather_effects: the wind turns the rain and the snow, and the clouds drift with it; no cloud shows over the house',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(weatherHouse(), weatherStates('rainy', { wind_bearing: 0, wind_speed: 30 }));
+    // The mean sideways move of what falls over one step, and of the streak (tail to head), in radii.
+    const drift = (kind) =>
+      page.evaluate((kind) => {
+        const fx = window.__card._weatherFx;
+        const rain = kind === 'rain';
+        const array = rain ? fx._rainState : fx._snowPos;
+        const stride = rain ? 4 : 3;
+        const n = rain ? fx._rainActive : fx._snowActive;
+        const before = array.slice(0, n * stride);
+        fx.step(0.05, performance.now());
+        const R = fx._radius;
+        let dx = 0;
+        let dz = 0;
+        let fall = 0;
+        let count = 0;
+        for (let i = 0; i < n; i++) {
+          const x = array[i * stride] - before[i * stride];
+          const z = array[i * stride + 2] - before[i * stride + 2];
+          const y = before[i * stride + 1] - array[i * stride + 1];
+          if (y > 0 && Math.abs(x) < 0.1 * R && Math.abs(z) < 0.1 * R) {
+            dx += x;
+            dz += z;
+            fall += y;
+            count++;
+          }
+        }
+        let leanX = 0;
+        let leanZ = 0;
+        if (rain) {
+          const pos = fx._rainPos;
+          for (let i = 0; i < n; i++) {
+            leanX += pos[i * 6] - pos[i * 6 + 3];
+            leanZ += pos[i * 6 + 2] - pos[i * 6 + 5];
+          }
+        }
+        return {
+          dx: dx / count / R,
+          dz: dz / count / R,
+          slope: Math.hypot(dx, dz) / fall,
+          leanX: leanX / n / R,
+          leanZ: leanZ / n / R,
+        };
+      }, kind);
+    // The wind comes from where its bearing says, clockwise from the north (-z): from the north it
+    // pushes south (+z), from the east west (-x), from the south north (-z), from the west east (+x).
+    let d = await drift('rain');
+    assert.ok(d.dz > 0.003 && Math.abs(d.dx) < 0.0005, 'wind from the north: the rain goes south ' + JSON.stringify(d));
+    assert.ok(d.leanZ > 0 && Math.abs(d.leanX) < 0.001, 'the streaks lean as the rain goes');
+    const north = d.slope;
+    await setWeather(page, 'rainy', { wind_bearing: 90 });
+    d = await drift('rain');
+    assert.ok(d.dx < -0.003 && Math.abs(d.dz) < 0.0005, 'from the east: west ' + JSON.stringify(d));
+    await setWeather(page, 'rainy', { wind_bearing: 180 });
+    d = await drift('rain');
+    assert.ok(d.dz < -0.003 && Math.abs(d.dx) < 0.0005, 'from the south: north ' + JSON.stringify(d));
+    await setWeather(page, 'rainy', { wind_bearing: 270 });
+    d = await drift('rain');
+    assert.ok(d.dx > 0.003 && Math.abs(d.dz) < 0.0005, 'from the west: east ' + JSON.stringify(d));
+    // The compass points work too, and the units of the speed.
+    await setWeather(page, 'rainy', { wind_bearing: 'E', wind_speed: 30 });
+    d = await drift('rain');
+    assert.ok(d.dx < -0.003, 'from E: west');
+    // A stronger wind leans the rain more; a calm one doesn't.
+    await setWeather(page, 'rainy', { wind_bearing: 0, wind_speed: 50 });
+    assert.ok((await drift('rain')).slope > north * 1.3, 'a stronger wind leans it more');
+    await setWeather(page, 'rainy', { wind_bearing: 0, wind_speed: 0 });
+    d = await drift('rain');
+    assert.ok(d.slope < 0.0005 && Math.abs(d.leanX) + Math.abs(d.leanZ) < 0.0005, 'no wind: it falls straight');
+    await setWeather(page, 'rainy', { wind_bearing: 0, wind_speed: 8, wind_speed_unit: 'm/s' });
+    const metres = (await drift('rain')).slope;
+    assert.ok(Math.abs(metres / north - 1) < 0.15, `8 m/s is 28.8 km/h, as 30: ${metres} and ${north}`);
+    await setWeather(page, 'rainy', { wind_bearing: 0, wind_speed: 8, wind_speed_unit: 'km/h' });
+    assert.ok((await drift('rain')).slope < north * 0.5, '8 km/h is a breeze');
+    // The snow drifts with it, on top of its sway.
+    await setWeather(page, 'snowy', { wind_bearing: 270, wind_speed: 50 });
+    d = await drift('snow');
+    assert.ok(d.dx > 0.003, 'the snow goes east with the west wind: ' + JSON.stringify(d));
+
+    // The clouds: drift with the wind, and no puff shows inside the box of the house, ever.
+    await setWeather(page, 'cloudy', { wind_bearing: 0, wind_speed: 30 });
+    const clouds = await page.evaluate((boxFn) => {
+      const fx = window.__card._weatherFx;
+      const box = eval('(' + boxFn + ')')();
+      const centre = fx._cloudCentre;
+      const n = fx._cloudsActive;
+      const before = centre.slice(0, n * 3);
+      let shown = 0;
+      let shownInside = 0;
+      let seenInRing = 0;
+      const t0 = performance.now();
+      for (let f = 0; f < 300; f++) {
+        fx.step(1 / 60, t0 + f * 16.7);
+        if (f === 59) {
+          // After a second: the mean move of the clouds that didn't wrap around.
+          fx._moved = { x: 0, z: 0, n: 0 };
+          for (let c = 0; c < n; c++) {
+            const dx = centre[c * 3] - before[c * 3];
+            const dz = centre[c * 3 + 2] - before[c * 3 + 2];
+            if (Math.abs(dx) < fx._radius && Math.abs(dz) < fx._radius) {
+              fx._moved.x += dx;
+              fx._moved.z += dz;
+              fx._moved.n++;
+            }
+          }
+        }
+        const pos = fx._cloudPos;
+        const colour = fx._cloudColor;
+        for (let p = 0; p < n * 9; p++) {
+          const x = pos[p * 3];
+          const z = pos[p * 3 + 2];
+          const alpha = colour[p * 4 + 3];
+          if (alpha > 0.001) {
+            shown++;
+            if (x > box.minX && x < box.maxX && z > box.minZ && z < box.maxZ) shownInside++;
+            else seenInRing++;
+          }
+        }
+      }
+      return { moved: fx._moved, shown, shownInside, seenInRing };
+    }, HOUSE_BOX.toString());
+    assert.ok(
+      clouds.moved.n > 5 && clouds.moved.z > 0 && Math.abs(clouds.moved.x) < 1e-6,
+      'the clouds go south with the north wind: ' + JSON.stringify(clouds.moved),
+    );
+    assert.ok(clouds.seenInRing > 1000, 'clouds show in the ring: ' + clouds.seenInRing);
+    assert.equal(clouds.shownInside, 0, 'no puff shows inside the box of the house');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'weather_effects: the button turns them off, remembered on the device, and on again; weather_density and quality: low; max_fps',
+  { timeout: TIMEOUT },
+  async () => {
+    let { page, errors } = await open(weatherHouse(), weatherStates('pouring'));
+    const button = () =>
+      page.evaluate(() => {
+        const b = window.__card._zoommenu.querySelector('.f3d-weather-button');
+        return (
+          b && {
+            pressed: b.getAttribute('aria-pressed'),
+            label: b.getAttribute('aria-label'),
+            off: b.classList.contains('off'),
+          }
+        );
+      });
+    assert.deepEqual(await button(), { pressed: 'true', label: 'Weather effects', off: false });
+    await until(page, () => window.__card._to_animate, null, 'the rain runs the loop');
+    await page.evaluate(() => window.__card._zoommenu.querySelector('.f3d-weather-button').click());
+    await still(page, 'the loop stops with the button off');
+    const off = await page.evaluate(() => {
+      const card = window.__card;
+      card._render();
+      return {
+        visible: card._weatherFx._group.children.map((c) => c.visible),
+        lines: card._renderer.info.render.lines,
+        running: card._weatherFx.running,
+      };
+    });
+    assert.deepEqual(off.visible, [false, false, false, false]);
+    assert.equal(off.lines, 0);
+    assert.equal(off.running, false);
+    assert.deepEqual(await button(), { pressed: 'false', label: 'Weather effects', off: true });
+    // Remembered on this device, as the boxes folded are: a card that reads the storage again.
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem(window.__card._boxes._collapseKey())),
+      '["weather_fx"]',
+    );
+    await page.evaluate(() => {
+      window.__card._boxes._collapsed = undefined;
+      window.__card._weatherFx.update(true);
+    });
+    assert.equal(await page.evaluate(() => window.__card._weatherFx.running), false, 'still off');
+    // A change of the weather doesn't turn them on.
+    await setWeather(page, 'snowy');
+    assert.equal(await page.evaluate(() => window.__card._weatherFx.running), false);
+    await page.evaluate(() => window.__card._zoommenu.querySelector('.f3d-weather-button').click());
+    await until(page, () => window.__card._to_animate && window.__card._weatherFx.running, null, 'on again');
+    assert.deepEqual(
+      await page.evaluate(() => [window.__card._weatherFx._snow.visible, window.__card._weatherFx._rain.visible]),
+      [true, false],
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // weather_density scales the drops, quality: low halves them.
+    const drops = async (extra) => {
+      const opened = await open(weatherHouse(extra), weatherStates('pouring'));
+      const n = await opened.page.evaluate(() => [
+        window.__card._weatherFx._rainState.length / 4,
+        window.__card._weatherFx._snowPos.length / 3,
+        window.__card._weatherFx._cloudCentre.length / 3,
+      ]);
+      assert.deepEqual(opened.errors, []);
+      await opened.page.close();
+      return n;
+    };
+    const normal = await drops({});
+    const dense = await drops({ weather_density: 2 });
+    const light = await drops({ weather_density: 0.5 });
+    const low = await drops({ quality: 'low' });
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(dense[k] / normal[k] - 2) < 0.1, 'density 2 doubles: ' + dense + ' / ' + normal);
+      assert.ok(Math.abs(light[k] / normal[k] - 0.5) < 0.1, 'density 0.5 halves it');
+      assert.ok(
+        Math.abs(low[k] / normal[k] - 0.5) < 0.1,
+        'quality low: half of the particles: ' + low + ' / ' + normal,
+      );
+    }
+
+    // max_fps: the loop of the weather draws at most that many frames a second; quality: low is 30. A page
+    // is slow in its first seconds: the count starts after a wait.
+    const fps = async (extra) => {
+      const opened = await open(weatherHouse(extra), weatherStates('pouring'));
+      await until(opened.page, () => window.__card._to_animate, null, 'the rain runs the loop');
+      await opened.page.waitForTimeout(1500);
+      const result = await opened.page.evaluate(async () => {
+        const f0 = window.__card._renderer.info.render.frame;
+        const t0 = performance.now();
+        await new Promise((r) => setTimeout(r, 2000));
+        return {
+          fps: (window.__card._renderer.info.render.frame - f0) / ((performance.now() - t0) / 1000),
+          ms: window.__card._frameMs,
+        };
+      });
+      assert.deepEqual(opened.errors, []);
+      await opened.page.close();
+      return result;
+    };
+    const ten = await fps({ max_fps: 10 });
+    assert.ok(ten.fps > 5 && ten.fps < 11, 'max_fps 10: ' + ten.fps);
+    const lowFps = await fps({ quality: 'low' });
+    assert.ok(Math.abs(lowFps.ms - 1000 / 30) < 1e-6, 'quality low: 30');
+    assert.ok(lowFps.fps < 33, 'quality low: at most 30 frames a second: ' + lowFps.fps);
+    assert.ok((await fps({ quality: 'low', max_fps: 15 })).fps < 16.5, 'max_fps wins over quality low');
+  },
+);
+
+test(
+  'weather_effects: 20 changes of the weather leave the memory of the GPU and the scene as they were',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(weatherHouse(), weatherStates('sunny'));
+    const cycle = [
+      'rainy',
+      'snowy',
+      'pouring',
+      'lightning-rainy',
+      'cloudy',
+      'snowy-rainy',
+      'partlycloudy',
+      'lightning',
+      'sunny',
+    ];
+    const memory = () =>
+      page.evaluate(() => {
+        const card = window.__card;
+        card._render();
+        const info = card._renderer.info;
+        let objects = 0;
+        card._scene.traverse(() => objects++);
+        return {
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+          programs: info.programs.length,
+          objects,
+        };
+      });
+    // The first round makes every program the effects need.
+    for (const state of cycle) {
+      await setWeather(page, state, { wind_bearing: 45, wind_speed: 20 });
+      await page.evaluate(() => {
+        const fx = window.__card._weatherFx;
+        for (let f = 0; f < 5; f++) fx.step(1 / 60, 1000 + f * 17);
+        window.__card._render();
+      });
+    }
+    const first = await memory();
+    for (let k = 0; k < 20; k++) {
+      await setWeather(page, cycle[k % cycle.length], { wind_bearing: (k * 40) % 360, wind_speed: 5 + k });
+      await page.evaluate(() => {
+        const fx = window.__card._weatherFx;
+        for (let f = 0; f < 5; f++) fx.step(1 / 60, 1000 + f * 17);
+        window.__card._render();
+      });
+    }
+    assert.deepEqual(await memory(), first, 'geometries, textures, programs and objects as before 20 changes');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: weather_effects and weather_density are in the weather box section; Above and Below have a short help each',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = weatherHouse({
+      entities: [
+        {
+          entity: 'sensor.t_living',
+          type3d: 'color',
+          object_id: 'sofa',
+          colorcondition: [{ above: 25, color: '#ff0000' }],
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      ed._expanded = ['boxes'];
+      await ed.updateComplete;
+      const fields = {};
+      const read = (form) => {
+        const walk = (s) =>
+          s.forEach((x) =>
+            x.schema
+              ? walk(x.schema)
+              : (fields[x.name] = [form.computeLabel(x), form.computeHelper(x), form.data && form.data[x.name]]),
+          );
+        walk(form.schema);
+      };
+      [...ed.shadowRoot.querySelectorAll('ha-form')].forEach(read);
+      const weather = { effects: fields.weather_effects, density: fields.weather_density };
+      ed._expanded = [];
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const row = ed.shadowRoot.querySelector('.row.condition ha-form');
+      const helps = {};
+      const walk = (s) => s.forEach((x) => (x.schema ? walk(x.schema) : (helps[x.name] = row.computeHelper(x))));
+      walk(row.schema);
+      return { weather, helps };
+    });
+    assert.equal(seen.weather.effects[0], 'Weather in 3D');
+    assert.equal(seen.weather.effects[2], true, 'on, as the configuration says');
+    assert.match(seen.weather.effects[1], /Rain, snow, clouds/);
+    assert.equal(seen.weather.density[0], 'Weather density');
+    assert.equal(seen.weather.density[2], 1, 'the default shown');
+    assert.ok(
+      seen.helps.above && seen.helps.below && seen.helps.above !== seen.helps.below,
+      'a text each: ' + JSON.stringify(seen.helps),
+    );
+    assert.ok(seen.helps.above.length < 50 && seen.helps.below.length < 50, 'short');
+    assert.match(seen.helps.above, /over/);
+    assert.match(seen.helps.below, /under/);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
