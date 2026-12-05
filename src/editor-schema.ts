@@ -195,6 +195,7 @@ export const SECTIONS: Section[] = [
           choice('weather_forecast', ['daily', 'hourly', 'twice_daily']),
           num('weather_count', { min: 0, max: 12, step: 1 }),
         ),
+        row(bool('weather_effects'), num('weather_density', { min: 0.1, max: 3, step: 0.1 })),
       ],
       'status',
       [row(bool('status_show'), corners('status_position'))],
@@ -807,8 +808,8 @@ const conditionGlow = (glow: boolean): Schema[] => [
 export const colorConditionSchema = (glow = false): Schema[] => [
   row(
     text('state'),
-    { ...num('above'), helper_key: 'condition_limit' },
-    { ...num('below'), helper_key: 'condition_limit' },
+    { ...num('above'), helper_key: 'condition_above' },
+    { ...num('below'), helper_key: 'condition_below' },
     text('color'),
     ...conditionGlow(glow),
   ),

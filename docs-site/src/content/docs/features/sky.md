@@ -1,6 +1,6 @@
 ---
 title: Sky, weather and ground
-description: A sky that follows the sun, with stars and the moon at night, the forecast, and a lawn under the house.
+description: A sky that follows the sun, with stars and the moon at night, the forecast, rain, snow, clouds and lightning around the house, and a lawn under it.
 sidebar:
   order: 4
 ---
@@ -39,6 +39,43 @@ weather_forecast: hourly
 ```
 
 ![The sky by day and at sunset, with the forecast box](../../../assets/images/sky-weather.jpg)
+
+## Weather in 3D
+
+`weather_effects: yes` (since 2.16.0) draws the weather of the `weather` entity around the house: rain, snow, clouds passing, lightning and wind. It is off by default, and with it off the card adds nothing to the scene and draws nothing more than before.
+
+| Condition | What is drawn |
+| --- | --- |
+| `rainy` | Rain, and the clouds. |
+| `pouring` | Heavier rain. |
+| `lightning-rainy` | Rain, the clouds, and strikes of lightning. |
+| `lightning` | The clouds and the strikes, without rain. |
+| `snowy` | Snow, and the clouds. |
+| `snowy-rainy` | Some rain and some snow. |
+| `cloudy`, `partlycloudy` | Clouds passing: many, or fewer. |
+| `hail` | The clouds only. |
+| `sunny`, `clear-night`, `fog`, `windy` and the others | Nothing. |
+
+Everything stays in a **ring around the house**: from its box, and a margin around it, out to 0.8 times the radius of the model from it on every side (at least 6 metres). There are no drops or flakes over the roof or in the rooms, and a cloud that drifts over the house fades out before it gets there: what is left of a drop or a puff inside the box of the house is cut. The clouds are high above the ring, the rain falls from just under them to the ground (to `ground_floor_level` when the ground is raised), and a strike goes from a cloud to the ground in the ring. At night, drops, flakes and clouds are dimmer, from the elevation of the sun.
+
+The **wind** comes from `wind_bearing` and `wind_speed` of the entity (a number of degrees, or `N`, `NNE`, ...; the speed in the unit the entity says in `wind_speed_unit`: `km/h`, `m/s`, `mph` or `kn`, and km/h when it doesn't): the rain leans away from where the wind comes from, up to about 35° at 50 km/h and over, the snow drifts, and the clouds go that way, faster the stronger it is. Where north is follows `north` of the configuration, as for the sun; with no wind data the clouds drift slowly east and the rain falls straight.
+
+```yaml
+weather: weather.home
+weather_effects: yes
+weather_density: 1.5
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `weather_effects` | `no` | `yes`: rain, snow, clouds and lightning around the house, from the `weather` entity. |
+| `weather_density` | `1` | How many drops, flakes and clouds: `0.5` half as many, `2` twice as many (from `0.1` to `3`). |
+
+A **button** next to the menus (a cloud with rain) turns the effects off and on again on this device, and is remembered there, as the folded boxes are. The effects don't change the lights or the sky background, and a tap goes through them to the model. In `kiosk: yes` the button is hidden and the effects stay.
+
+### Performance
+
+Each kind is one object that is made once, when the model is set up: lines for the rain, points for the snow, the clouds and the bolt. Nothing is made while it runs. The animation loop runs only while the weather draws something that moves (rain, snow, clouds or lightning), and stops with `sunny`, with the button off, and when the card is out of sight; `max_fps` limits it as it does for a fan. `quality: low` halves the drops, flakes and clouds (and sets 30 frames a second). On a weak tablet with a stormy day it is still the loop of a fan that never stops: if it gets warm, lower `weather_density`, or use `quality: low`, or turn the button off.
 
 ## Ground
 

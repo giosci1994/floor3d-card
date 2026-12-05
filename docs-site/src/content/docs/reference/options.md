@@ -78,6 +78,8 @@ Each box has `*_position` (`top-left`, `top-right`, `bottom-left` or `bottom-rig
 | `weather_forecast` | `daily` | `daily`, `hourly` or `twice_daily`. |
 | `weather_count` | `4` | The forecasts shown. |
 | `weather_position`, `weather_show` | `bottom-left`, `yes` | |
+| `weather_effects` | `no` | Rain, snow, clouds, lightning and wind around the house, from the `weather` entity. A button by the menus turns them off on a device. See [Weather in 3D](/floor3d-card/features/sky/#weather-in-3d). |
+| `weather_density` | `1` | How many drops, flakes and clouds, from `0.1` to `3`. |
 | `status_show` | `no` | The box of what is on or open. |
 | `status_position` | `top-left` | |
 | `energy_power`, `energy_solar`, `energy_grid`, `energy_battery` | | The sensors of the energy box. |
