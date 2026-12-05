@@ -28,7 +28,6 @@ markers:
 | `name` | its name | The name of the marker, shown when the pointer is over it. |
 | `icon` | its icon | The icon. |
 | `state` | `yes` | `no`: only the icon. |
-
 | `tap_action` | none | An [action of Home Assistant](/floor3d-card/entities/overview/#actions-of-home-assistant) for a tap, with `click: yes`. |
 | `hold_action` | none | The same for a long press (with or without `click`). |
 | `double_tap_action` | none | The same for two taps, with `click: yes`. |

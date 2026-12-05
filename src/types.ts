@@ -196,9 +196,13 @@ export interface ObjectGroup {
 
 // A colour of type3d: color (and room) for a state. glow (color only): the objects also glow in it,
 // with this intensity; none without.
+// Instead of state: above and/or below (strict limits, both = a range), or a gradient of points.
 export interface ColorCondition {
-  state: string;
-  color: string; // #rrggbb, a name, or r,g,b
+  state?: string;
+  above?: number;
+  below?: number;
+  gradient?: ({ value: number; color: string } | [number, string])[];
+  color?: string; // #rrggbb, a name, or r,g,b
   glow?: number;
 }
 

@@ -3420,7 +3420,7 @@ export class Floor3dCard extends LitElement {
     });
   }
 
-  // color: the colour of the first colorcondition whose state is the state of the entity, glowing in
+  // color: the colour of the first colorcondition that fits the state (a state, then above/below, then a gradient: see colorcondition.ts), glowing in
   // it with the glow of the condition (none without); else, with color.light: yes, the colour of the
   // light while it is on (see _lightGlow); else the material of the model. Objects of several
   // materials keep them.
