@@ -220,3 +220,10 @@ test('texts: the editor and the card have the texts of the animations in the lan
   }
   assert.equal(names.size, 4, 'each language has its own');
 });
+
+test('fxSpecs: a person written alone, not in a list, also has the Z letters', () => {
+  const specs = fxSpecs({ people: { entity: 'person.mario', sleep_entity: 'input_boolean.notte' } });
+  assert.equal(specs.length, 1);
+  assert.equal(specs[0].kind, 'sleep');
+  assert.equal(specs[0].person, 'person.mario');
+});

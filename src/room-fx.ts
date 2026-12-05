@@ -75,7 +75,8 @@ export function fxSpecs(config: any): FxSpec[] {
         mode: entity.climate && entity.climate.mode === 'cool' ? 'cool' : 'heat',
       });
   });
-  const people: any[] = Array.isArray(config.people) ? config.people : [];
+  // One person may be written alone, as peopleList (boxes.ts) accepts.
+  const people: any[] = Array.isArray(config.people) ? config.people : config.people ? [config.people] : [];
   people.forEach((person) => {
     if (!person || typeof person !== 'object' || !person.entity || typeof person.sleep_entity !== 'string') return;
     if (person.sleep_entity.trim() === '') return;
