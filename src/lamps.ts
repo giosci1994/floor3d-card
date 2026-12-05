@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import type { HassEntity } from 'home-assistant-js-websocket';
 import { EntityHandler, EntityHost } from './entity-types';
 import type { EntityConfig } from './types';
+import { normalizeHex } from './colorcondition';
 
 // three.js >= 0.155 always uses physical light units, and the model is in centimetres. This factor
 // keeps the brightness close to the three.js 0.130 build at typical room distances (a lamp seen from
@@ -65,6 +66,15 @@ export function rgbToHex(r: number, g: number, b: number): string {
   if (bs.length == 1) bs = '0' + bs;
 
   return '#' + rs + gs + bs;
+}
+
+// A colour of a colorcondition as #rrggbb: #rrggbb, #rgb, r,g,b or a name of three.js; undefined if it
+// is none of them (a gradient leaves such a point out).
+export function colorHex(color: string): string | undefined {
+  const hex = normalizeHex(color);
+  if (hex) return hex;
+  const name = String(color).trim().toLowerCase();
+  return (THREE.Color as any).NAMES[name] !== undefined ? '#' + new THREE.Color(name).getHexString() : undefined;
 }
 
 // The parts of a lamp don't stop its light.

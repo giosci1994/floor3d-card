@@ -20,6 +20,41 @@ The objects take a colour for each state of the entity, and their own colours in
 
 A colour is `#rrggbb`, a name (`red`) or `r, g, b` (`255, 0, 0`). With an [`entity_template`](/floor3d-card/entities/overview/#templates) the state can be made from a number: `hot` above 25 °C, for example.
 
+## Colours for numbers: above, below, gradient
+
+Since 2.16.0 a state that is a number can have its colour from limits and from a gradient, in the same `colorcondition`. The same rows work for [`type3d: room`](/floor3d-card/entities/room/).
+
+```yaml
+- entity: sensor.living_room_temperature
+  type3d: color
+  object_id: Radiator
+  colorcondition:
+    - state: unavailable # an exact state comes first
+      color: grey
+    - above: 28 # over 28: red, with its glow
+      color: red
+      glow: 1.5
+    - below: 15 # under 15: blue
+      color: blue
+    - gradient: # in between: green at 15 to yellow at 28
+        - value: 15
+          color: '#00ff00'
+        - value: 28
+          color: '#ffff00'
+```
+
+| Option of a condition | |
+| --- | --- |
+| `above` | The state is a number over this one. |
+| `below` | The state is a number under this one. With `above` too, a range: `above: 18` and `below: 25` is every number between them. |
+| `gradient` | Two points or more, each a `value` and a `color` (`#rrggbb`, a name or `r, g, b`), in any order. The colour is mixed between the two points around the state, as the colours of the [sensor maps](/floor3d-card/features/rooms/) are, and it is the first or the last colour beyond them. |
+
+- **The order:** first a row with the exact `state` (as always), then the rows with `above` and `below`, in the order they are written, the first that holds wins, then the first `gradient`. A row with a `state` only has its state.
+- `above` and `below` are strict, as `numeric_state` of Home Assistant: a state of exactly 25 is not above 25 nor below 25. For a value on its own use `state`.
+- A state that is not a number (`unavailable`, `unknown`, `on`) only has the rows with a `state`; with none for it the objects keep their own colours, as before.
+- `glow` works on any row of `type3d: color`, also on a gradient (the same glow all along it).
+- Without `above`, `below` and `gradient` nothing changes. In the editor each colour has the fields *Above* and *Below*, and **Add gradient** adds a row whose points are a list of value and colour.
+
 ## A colour that glows
 
 A dark object, or one with a texture, stays almost black with a colour only: the colour multiplies its own. With `glow` (since 2.14.0) a condition also makes the objects shine in its colour, as strong as the number: a console that lights up in blue when it is on.

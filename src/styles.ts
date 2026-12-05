@@ -457,6 +457,77 @@ export const cardStyles = css`
     color: var(--secondary-text-color, #727272);
     font-size: 14px;
   }
+  /* While the WebGL context is lost and the model comes back (floor3d-card.ts, _showRestoring). */
+  .f3d-restoring {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 5;
+    max-width: calc(100% - 24px);
+    padding: 5px 14px;
+    box-sizing: border-box;
+    border-radius: 14px;
+    background: var(--card-background-color, rgba(255, 255, 255, 0.85));
+    color: var(--secondary-text-color, #727272);
+    border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.3));
+    font-size: 13px;
+    line-height: 1.3;
+    text-align: center;
+    pointer-events: none;
+  }
+  /* The name of the object under the mouse (object-names.ts). */
+  .f3d-name-box {
+    position: absolute;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    max-width: calc(100% - 8px);
+    padding: 2px 2px 2px 8px;
+    box-sizing: border-box;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.78);
+    color: white;
+    font-size: 12px;
+    line-height: 20px;
+    white-space: nowrap;
+  }
+  .f3d-name-box[hidden] {
+    display: none;
+  }
+  .f3d-name-box.copied {
+    background: var(--success-color, #43a047);
+  }
+  .f3d-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .f3d-name-copy {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  .f3d-name-copy:hover,
+  .f3d-name-copy:focus-visible {
+    background: rgba(255, 255, 255, 0.25);
+    outline: none;
+  }
+  .f3d-name-copy svg {
+    width: 14px;
+    height: 14px;
+    fill: currentColor;
+  }
   .f3d-icon {
     width: 44px;
     height: 44px;

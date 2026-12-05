@@ -242,6 +242,7 @@ export const SECTIONS: Section[] = [
       [
         row(bool('click'), bool('editModeNotifications')),
         row(bool('selectionMode'), bool('show_axes')),
+        row(bool('show_object_names')),
         bool('overlay'),
       ],
       ...(config.overlay === 'yes' || config.overlay === true
@@ -345,8 +346,20 @@ export const entitySchema = (): Schema[] => [
     selector: { select: { mode: 'dropdown', options: TYPES.map(([value]) => ({ value, label: value })) } },
   },
 ];
-export const entityActionsSchema = (): Schema[] => [
-  row(choice('action', ACTIONS), choice('long_press_action', ACTIONS, 'options.action')),
+// An action of Home Assistant is set when it has its action (the card reads it the same way).
+const actionSet = (entity: any, key: string): boolean =>
+  !!entity && !!entity[key] && typeof entity[key] === 'object' && typeof entity[key].action === 'string';
+// entity: the entity being edited. The card actions of before (action, long_press_action) are hidden
+// when the action of Home Assistant that takes their place is set; without it, all show.
+export const entityActionsSchema = (entity?: any): Schema[] => [
+  ...(actionSet(entity, 'tap_action') && actionSet(entity, 'hold_action')
+    ? []
+    : [
+        row(
+          ...(actionSet(entity, 'tap_action') ? [] : [choice('action', ACTIONS)]),
+          ...(actionSet(entity, 'hold_action') ? [] : [choice('long_press_action', ACTIONS, 'options.action')]),
+        ),
+      ]),
   action('tap_action'),
   action('hold_action'),
   action('double_tap_action'),
@@ -767,6 +780,11 @@ export const markerSchema = (): Schema[] => [
   entity('entity'),
   row(text('name'), { name: 'icon', selector: { icon: {} } }),
   { ...bool('state'), label_key: 'marker_state', helper_key: 'marker_state' },
+  // What a tap, a long press and two taps do instead of opening the entity (2.16.0).
+  ...(['tap_action', 'hold_action', 'double_tap_action'] as const).map((name): Schema => ({
+    ...action(name),
+    helper_key: 'marker_' + name,
+  })),
 ];
 export const markerPlaceSchema = (): Schema[] => [
   vector('position'),
@@ -781,13 +799,39 @@ export const zoomSchema = (): Schema[] => [row(text('zoom'), num('level', { step
 export const zoomObjectSchema = (objects: string[]): Schema[] => [
   row(objectField('object_id', objects), num('distance', { min: 0, unit_of_measurement: 'cm' })),
 ];
-// A colour for a state; in the color type also its glow (a room has none).
+// A colour for a state, or for the numbers above and below limits (2.16.0); in the color type also its
+// glow (a room has none).
+const conditionGlow = (glow: boolean): Schema[] => [
+  ...(glow ? [{ ...num('glow', { min: 0, max: 5, step: 0.1 }), helper_key: 'condition_glow' }] : []),
+];
 export const colorConditionSchema = (glow = false): Schema[] => [
   row(
     text('state'),
+    { ...num('above'), helper_key: 'condition_limit' },
+    { ...num('below'), helper_key: 'condition_limit' },
     text('color'),
-    ...(glow ? [{ ...num('glow', { min: 0, max: 5, step: 0.1 }), helper_key: 'condition_glow' }] : []),
+    ...conditionGlow(glow),
   ),
+];
+// A gradient of colours for the numbers (2.16.0): the points are value and colour, the list selector of
+// Home Assistant (a box of YAML on a version without it). The labels of their fields: labels.gradient_*.
+export const colorGradientSchema = (glow = false): Schema[] => [
+  {
+    name: 'gradient',
+    helper_key: 'condition_gradient',
+    selector: {
+      object: {
+        multiple: true,
+        label_field: 'value',
+        description_field: 'color',
+        fields: {
+          value: { required: true, selector: { number: { mode: 'box', step: 'any' } } },
+          color: { required: true, selector: { text: {} } },
+        },
+      },
+    },
+  },
+  ...conditionGlow(glow),
 ];
 
 // A picture of image.overrides: while entity is in state, the screen shows picture.
@@ -811,6 +855,17 @@ export const helperFor =
 export const localizeSchema = (schemas: Schema[], lookup: (key: string) => string | undefined): Schema[] =>
   schemas.map((schema) => {
     if (schema.schema) return { ...schema, schema: localizeSchema(schema.schema, lookup) };
+    // The fields of the points of a list (the gradient): their labels are the texts labels.<name>_<field>.
+    const list = schema.selector && schema.selector.object;
+    if (list && list.fields) {
+      const fields = Object.fromEntries(
+        Object.entries(list.fields).map(([key, field]: [string, any]) => [
+          key,
+          { ...field, label: lookup('labels.' + schema.name + '_' + key) ?? key },
+        ]),
+      );
+      return { ...schema, selector: { object: { ...list, fields } } };
+    }
     const select = schema.selector && schema.selector.select;
     if (!schema.options_key || !select) return schema;
     const options = select.options.map((o: any) => ({

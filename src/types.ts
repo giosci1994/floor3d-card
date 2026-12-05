@@ -71,6 +71,7 @@ export interface Floor3dCardConfig {
   entities: EntityConfig[];
   lock_camera: string;
   click: string;
+  show_object_names?: string; // the name of the object under the mouse in a small box (object-names.ts)
   overlay: string;
   width: number;
   height: number;
@@ -195,9 +196,13 @@ export interface ObjectGroup {
 
 // A colour of type3d: color (and room) for a state. glow (color only): the objects also glow in it,
 // with this intensity; none without.
+// Instead of state: above and/or below (strict limits, both = a range), or a gradient of points.
 export interface ColorCondition {
-  state: string;
-  color: string; // #rrggbb, a name, or r,g,b
+  state?: string;
+  above?: number;
+  below?: number;
+  gradient?: ({ value: number; color: string } | [number, string])[];
+  color?: string; // #rrggbb, a name, or r,g,b
   glow?: number;
 }
 

@@ -4726,3 +4726,623 @@ test(
     }
   },
 );
+
+test(
+  'card editor: the card actions of before are hidden while the action of Home Assistant that takes their place is set',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', light: {}, action: 'more-info' },
+        {
+          entity: 'light.lamp_2',
+          type3d: 'light',
+          object_id: 'lamp_2',
+          light: {},
+          action: 'more-info',
+          tap_action: { action: 'toggle' },
+        },
+        {
+          entity: 'light.lamp_3',
+          type3d: 'light',
+          object_id: 'lamp_3',
+          light: {},
+          long_press_action: 'more-info',
+          hold_action: { action: 'none' },
+        },
+        {
+          entity: 'light.lamp_4',
+          type3d: 'light',
+          object_id: 'lamp_4',
+          light: {},
+          tap_action: { action: 'more-info' },
+          hold_action: { action: 'more-info' },
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      const names = async (index) => {
+        ed._view = { list: 'entities', index };
+        await ed.updateComplete;
+        const out = [];
+        const walk = (s) => s.forEach((x) => (x.schema ? walk(x.schema) : out.push(x.name)));
+        [...ed.shadowRoot.querySelectorAll('ha-form')].forEach((form) => walk(form.schema));
+        return out.filter((n) => /action/.test(n));
+      };
+      const all = [];
+      for (let i = 0; i < 4; i++) all.push(await names(i));
+      // Choosing a tap action in the editor makes the old field go away, clearing it brings it back.
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const form = [...ed.shadowRoot.querySelectorAll('ha-form')].find((f) =>
+        JSON.stringify(f.schema).includes('tap_action'),
+      );
+      form.dispatchEvent(
+        new CustomEvent('value-changed', { detail: { value: { ...form.data, tap_action: { action: 'toggle' } } } }),
+      );
+      await ed.updateComplete;
+      const chosen = await names(0);
+      const kept = ed._config.entities[0].action;
+      return { all, chosen, kept };
+    });
+    assert.deepEqual(seen.all[0], ['action', 'long_press_action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.deepEqual(seen.all[1], ['long_press_action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.deepEqual(seen.all[2], ['action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.deepEqual(seen.all[3], ['tap_action', 'hold_action', 'double_tap_action'], 'both gone');
+    assert.deepEqual(seen.chosen, ['long_press_action', 'tap_action', 'hold_action', 'double_tap_action']);
+    assert.equal(seen.kept, 'more-info', 'the value of the old field stays in the configuration');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'markers: tap_action, hold_action and double_tap_action go to Home Assistant as hass-action with click: yes; without them a tap opens the entity',
+  { timeout: TIMEOUT },
+  async () => {
+    const tapAction = { action: 'toggle' };
+    const holdAction = { action: 'navigate', navigation_path: '/lovelace/kitchen' };
+    const doubleAction = { action: 'perform-action', perform_action: 'light.turn_on', data: { brightness: 100 } };
+    const markers = [
+      // The three of Home Assistant.
+      {
+        entity: 'light.lamp_1',
+        position: [500, 150, 700],
+        state: 'no',
+        tap_action: tapAction,
+        hold_action: holdAction,
+        double_tap_action: doubleAction,
+      },
+      // Only a tap_action: at once.
+      { entity: 'light.lamp_2', position: [900, 150, 500], state: 'no', tap_action: { action: 'url', url_path: '/x' } },
+      // Only a hold_action: a tap still opens the entity.
+      { entity: 'light.lamp_3', position: [300, 150, 300], state: 'no', hold_action: { action: 'more-info' } },
+      // No action at all.
+      { entity: 'light.lamp_4', position: [700, 150, 900], state: 'no' },
+      // none: nothing happens.
+      { entity: 'light.lamp_5', position: [100, 150, 800], state: 'no', tap_action: { action: 'none' } },
+    ];
+    const watch = async (extra) => {
+      const { page, errors } = await open(house({ markers, ...extra }));
+      await page.evaluate(() => {
+        const card = window.__card;
+        window.__acts = [];
+        window.__info = [];
+        card.addEventListener('hass-action', (e) => window.__acts.push(JSON.parse(JSON.stringify(e.detail))));
+        card.addEventListener('hass-more-info', (e) => window.__info.push(e.detail.entityId));
+      });
+      return { page, errors };
+    };
+    const spots = (page) =>
+      page.evaluate(() =>
+        [...window.__card.shadowRoot.querySelectorAll('.f3d-marker')].map((el) => {
+          const r = el.getBoundingClientRect();
+          return [Math.round((r.left + r.right) / 2), Math.round((r.top + r.bottom) / 2)];
+        }),
+      );
+    const seen = (page) => page.evaluate(() => ({ acts: window.__acts, info: window.__info }));
+    const reset = (page) =>
+      page.evaluate(() => {
+        window.__acts.length = window.__info.length = 0;
+      });
+    const hold = async (page, [x, y]) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.waitForTimeout(700);
+      await page.mouse.up();
+    };
+
+    let { page, errors } = await watch({ click: 'yes' });
+    const at = await spots(page);
+    assert.equal(at.length, 5);
+    const full = {
+      entity: 'light.lamp_1',
+      tap_action: tapAction,
+      hold_action: holdAction,
+      double_tap_action: doubleAction,
+    };
+
+    // A tap on the first waits for a second one, then goes as a tap.
+    await page.mouse.click(...at[0]);
+    assert.deepEqual(await seen(page), { acts: [], info: [] }, 'the tap waits');
+    await until(page, () => window.__acts.length > 0, null, 'the tap goes');
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'tap' }], info: [] });
+    await reset(page);
+    // Two taps: the double tap, and not the tap.
+    await page.mouse.click(...at[0]);
+    await page.mouse.click(...at[0]);
+    await until(page, () => window.__acts.length > 0, null, 'the double tap goes');
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'double_tap' }], info: [] });
+    await reset(page);
+    // A long press: the hold, and no tap after it, not even opening the entity.
+    await hold(page, at[0]);
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'hold' }], info: [] });
+    await reset(page);
+
+    // Only a tap_action: at once, with its own configuration alone.
+    await page.mouse.click(...at[1]);
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_2', tap_action: { action: 'url', url_path: '/x' } }, action: 'tap' }],
+      info: [],
+    });
+    await reset(page);
+
+    // Only a hold_action: the tap opens the entity, the long press runs the action.
+    await page.mouse.click(...at[2]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_3'] });
+    await reset(page);
+    await hold(page, at[2]);
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_3', hold_action: { action: 'more-info' } }, action: 'hold' }],
+      info: [],
+    });
+    await reset(page);
+
+    // No action: as it always was.
+    await page.mouse.click(...at[3]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_4'] });
+    await reset(page);
+
+    // none: nothing, not even opening the entity.
+    await page.mouse.click(...at[4]);
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [], info: [] });
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Without click: a tap and two taps open the entity as before; the long press still runs its action.
+    ({ page, errors } = await watch({}));
+    await page.mouse.click(...at[0]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_1'] }, 'the tap opens the entity at once');
+    await reset(page);
+    await page.mouse.click(...at[0]);
+    await page.mouse.click(...at[0]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_1', 'light.lamp_1'] });
+    await reset(page);
+    await page.mouse.click(...at[4]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_5'] }, 'none is ignored too');
+    await reset(page);
+    await hold(page, at[0]);
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'hold' }], info: [] });
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: a marker has the three selectors of Home Assistant for its actions',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({ markers: [{ entity: 'light.lamp_1', object_id: 'lamp_1' }] });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      ed._view = { list: 'markers', index: 0 };
+      await ed.updateComplete;
+      const out = {};
+      const walk = (form, s) =>
+        s.forEach((x) =>
+          x.schema ? walk(form, x.schema) : (out[x.name] = [Object.keys(x.selector || {})[0], form.computeLabel(x)]),
+        );
+      [...ed.shadowRoot.querySelectorAll('ha-form')].forEach((form) => walk(form, form.schema));
+      const form = [...ed.shadowRoot.querySelectorAll('ha-form')].find((f) =>
+        JSON.stringify(f.schema).includes('tap_action'),
+      );
+      form.dispatchEvent(
+        new CustomEvent('value-changed', {
+          detail: {
+            value: { ...form.data, hold_action: { action: 'navigate', navigation_path: '/x' }, tap_action: '' },
+          },
+        }),
+      );
+      return { out, marker: ed._config.markers[0] };
+    });
+    for (const name of ['tap_action', 'hold_action', 'double_tap_action'])
+      assert.equal(seen.out[name][0], 'ui_action', name + ' is the selector of Home Assistant');
+    assert.equal(seen.out.hold_action[1], 'Hold action');
+    assert.deepEqual(seen.marker.hold_action, { action: 'navigate', navigation_path: '/x' });
+    assert.equal('tap_action' in seen.marker, false, 'an empty one is left out');
+    assert.equal(seen.marker.object_id, 'lamp_1');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'a lost WebGL context: a light line says the card is restoring the 3D view, in the language of the card, until the model is back',
+  { timeout: TIMEOUT },
+  async () => {
+    const line = (page) =>
+      page.evaluate(() => {
+        const el = window.__card.shadowRoot.querySelector('.f3d-restoring');
+        return el ? el.textContent : null;
+      });
+    const lose = (page, restore) =>
+      page.evaluate((restore) => {
+        const ext = window.__card._renderer.getContext().getExtension('WEBGL_lose_context');
+        ext.loseContext();
+        if (restore) setTimeout(() => ext.restoreContext(), 300);
+      }, restore);
+
+    let { page, errors } = await open(house({ entities: lamps(2), language: 'it' }));
+    assert.equal(await line(page), null, 'no line while all is well');
+    // The context comes back by itself: the line is there meanwhile and goes when it is back.
+    await lose(page, true);
+    await until(page, () => !!window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line shows');
+    assert.equal(await line(page), 'Ripristino della vista 3D…');
+    await until(page, () => !window.__card._renderer.getContext().isContextLost(), null, 'the context comes back');
+    await until(page, () => !window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line goes');
+    assert.equal(await page.evaluate(() => window.__card._contextLost), false);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // It doesn't come back: the line stays through the wait and the rebuild, and goes when the model is back.
+    ({ page, errors } = await open(house({ entities: lamps(2), language: 'de' })));
+    await page.evaluate(() => {
+      window.__old = window.__card._renderer;
+      window.__card._contextWaitMs = 1500;
+    });
+    await lose(page, false);
+    await until(page, () => !!window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line shows');
+    assert.equal(await line(page), '3D-Ansicht wird wiederhergestellt…');
+    assert.equal(
+      await page.evaluate(() => window.__card._renderer === window.__old),
+      true,
+      'still waiting for the context',
+    );
+    await until(
+      page,
+      () => window.__card._modelready && window.__card._renderer !== window.__old,
+      null,
+      'the card is built again',
+      60000,
+    );
+    await until(page, () => !window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line goes');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn again');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'show_object_names: the name of the object under the mouse in a small box, Alt + click or its button copies it; off by default, mouse only, always on in the editor preview',
+  { timeout: TIMEOUT },
+  async () => {
+    const spots = { table: [510, 80, 650], bed: [950, 55, 550] };
+    const entities = [{ entity: 'light.lamp_1', type3d: 'color', object_id: 'bed', action: 'more-info' }];
+    const watch = async (extra, setup) => {
+      const { page, errors } = await open(house({ entities, click: 'yes', ...extra }));
+      await page.evaluate(() => {
+        window.__copied = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (text) => void window.__copied.push(text) },
+        });
+        window.__moreInfo = [];
+        window.__card.addEventListener('hass-more-info', (e) => window.__moreInfo.push(e.detail.entityId));
+      });
+      await setup?.(page);
+      return { page, errors };
+    };
+    const at = async (page, name) => {
+      const [x, y] = await projected(page, spots[name]);
+      const hit = await page.evaluate(([x, y]) => window.__card._getintersect(x, y)[0]?.object.name, [x, y]);
+      assert.equal(hit, name, 'the point is on ' + name);
+      return [x, y];
+    };
+    const box = (page) =>
+      page.evaluate(() => {
+        const el = window.__card.shadowRoot.querySelector('.f3d-name-box');
+        if (!el || el.hidden) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          text: el.querySelector('.f3d-name').textContent,
+          x: r.left,
+          y: r.top,
+          copied: el.classList.contains('copied'),
+        };
+      });
+    const shown = (page, text) =>
+      eventually(async () => {
+        const b = await box(page);
+        return b && b.text === text && b;
+      }, 'the box says ' + text);
+
+    // On: the name of each object under the pointer, next to it.
+    let { page, errors } = await watch({ show_object_names: 'yes' });
+    const table = await at(page, 'table');
+    const bed = await at(page, 'bed');
+    assert.equal(await box(page), null, 'nothing before the mouse moves');
+    await page.mouse.move(...table);
+    let b = await shown(page, 'table');
+    assert.ok(b.x >= table[0] - 2 && b.x <= table[0] + 40, 'next to the pointer: ' + b.x + ' / ' + table[0]);
+    await page.mouse.move(...bed);
+    b = await shown(page, 'bed');
+    assert.ok(b.x >= bed[0] - 2 && b.x <= bed[0] + 40, 'it follows: ' + b.x + ' / ' + bed[0]);
+    // Over nothing (the dark background): no box.
+    await page.mouse.move(5, 5);
+    await eventually(async () => (await box(page)) === null, 'the box goes over the background');
+
+    // Alt + click on an object copies its name; it is not a tap (the bed would open its entity).
+    await page.mouse.move(...table);
+    await shown(page, 'table');
+    await page.keyboard.down('Alt');
+    await page.mouse.click(...bed);
+    await page.keyboard.up('Alt');
+    await eventually(() => page.evaluate(() => window.__copied.length), 'the name is copied');
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['bed']);
+    assert.equal((await box(page)).copied, true, 'the box says it was copied');
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), [], 'Alt + click is not a tap');
+    // The same click without Alt is a tap, as always.
+    await page.mouse.click(...bed);
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), ['light.lamp_1']);
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['bed'], 'and copies nothing');
+
+    // The button of the box: the pointer rests, goes to the button, and the name is copied.
+    await page.mouse.move(...table);
+    await shown(page, 'table');
+    await page.waitForTimeout(600);
+    const button = await page.evaluate(() => {
+      const r = window.__card.shadowRoot.querySelector('.f3d-name-copy').getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    await page.mouse.move(...button, { steps: 6 });
+    assert.equal((await box(page)).text, 'table', 'the box stays under the pointer going to the button');
+    await page.mouse.click(...button);
+    await eventually(() => page.evaluate(() => window.__copied.length > 1), 'the button copies');
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['bed', 'table']);
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), ['light.lamp_1'], 'the button is not a tap');
+
+    // A drag of the camera hides it; a finger and a pen never show it.
+    await page.mouse.move(...table);
+    await shown(page, 'table');
+    await page.mouse.down();
+    await page.mouse.move(table[0] + 20, table[1] + 5);
+    await eventually(async () => (await box(page)) === null, 'the box goes while the camera is dragged');
+    await page.mouse.up();
+    await page.evaluate(([x, y]) => {
+      const content = window.__card._content;
+      for (const pointerType of ['touch', 'pen'])
+        content.dispatchEvent(
+          new PointerEvent('pointermove', { pointerType, isPrimary: true, clientX: x, clientY: y, bubbles: true }),
+        );
+    }, bed);
+    await page.waitForTimeout(300);
+    assert.equal(await box(page), null, 'not with a finger or a pen');
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Off by default: no box, and Alt + click is a tap as always.
+    ({ page, errors } = await watch({}));
+    await page.mouse.move(...(await at(page, 'table')));
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => !!window.__card.shadowRoot.querySelector('.f3d-name-box')), false);
+    await page.keyboard.down('Alt');
+    await page.mouse.click(...(await at(page, 'bed')));
+    await page.keyboard.up('Alt');
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), ['light.lamp_1']);
+    assert.deepEqual(await page.evaluate(() => window.__copied), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // The preview of the editor shows the names without the option.
+    ({ page, errors } = await watch({}, (page) => page.evaluate(() => (window.__card.preview = true))));
+    await page.mouse.move(...(await at(page, 'table')));
+    await shown(page, 'table');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'color: a colorcondition with above, below and gradient colours the object by the number of its state, after the exact states',
+  { timeout: TIMEOUT },
+  async () => {
+    const colorcondition = [
+      { state: 'unavailable', color: '#888888' },
+      { state: '21', color: '#ffffff' },
+      { above: 30, color: '#ff0000', glow: 2 },
+      { below: 10, color: '0,0,255' },
+      {
+        gradient: [
+          { value: 30, color: '#ffff00' },
+          { value: 10, color: '#00ff00' },
+        ],
+      },
+    ];
+    const { page, errors } = await open(
+      house({ entities: [{ entity: 'sensor.t_living', type3d: 'color', object_id: 'sofa', colorcondition }] }),
+      states({ 'sensor.t_living': { state: '35', attributes: {} } }),
+    );
+    const sofa = () =>
+      page.evaluate(() => {
+        const card = window.__card;
+        const m = card._scene.getObjectByName('sofa').material;
+        return {
+          initial: m === card._initialmaterial[0][0],
+          color: '#' + m.color.getHexString(),
+          glow: m.emissive.getHex() === 0 ? 0 : Math.round(m.emissiveIntensity * 100) / 100,
+        };
+      });
+    const at = async (state) => {
+      await page.evaluate((state) => window.__setState('sensor.t_living', state), state);
+      return sofa();
+    };
+    assert.deepEqual(await sofa(), { initial: false, color: '#ff0000', glow: 2 }, 'above 30, with its glow');
+    assert.deepEqual(await at('5'), { initial: false, color: '#0000ff', glow: 0 }, 'below 10, written as r,g,b');
+    assert.equal((await at('21')).color, '#ffffff', 'an exact state before the gradient');
+    // A gradient, whose points are in any order, from green at 10 to yellow at 30: half way, 20, is both.
+    assert.equal((await at('20')).color, '#80ff00');
+    assert.equal((await at('12')).color, '#1aff00', 'near the green end');
+    assert.equal((await at('10')).color, '#00ff00', 'neither above 30 nor below 10: the first point');
+    assert.equal((await at('30')).color, '#ffff00', 'the last point');
+    assert.equal((await at('unavailable')).color, '#888888', 'a state that is not a number: only the exact ones');
+    // A state with no row for it: the colours of the model.
+    assert.equal((await at('unknown')).initial, true, 'unknown has no colour');
+    assert.equal((await at('31')).color, '#ff0000');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room: a colorcondition with limits and a gradient colours the room by the number of its state',
+  { timeout: TIMEOUT },
+  async () => {
+    server.serve('/local/floor3d/rooms.obj', objFile().replace('\no floor_living\n', '\no floor_living_room\n'));
+    const { page, errors } = await open(
+      house({
+        objfile: 'rooms.obj',
+        entities: [
+          {
+            entity: 'sensor.t_living',
+            type3d: 'room',
+            object_id: 'floor_living_room',
+            room: { color: '#cccccc' },
+            colorcondition: [
+              { state: 'unavailable', color: '#888888' },
+              { above: 25, color: '#ff0000' },
+              {
+                gradient: [
+                  { value: 15, color: '#0000ff' },
+                  { value: 25, color: '#00ff00' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      states({ 'sensor.t_living': { state: '30', attributes: {} } }),
+    );
+    const room = () =>
+      page.evaluate(() => {
+        const m = window.__card._scene.getObjectByName('floor_living_room_room').material;
+        return ['#' + m.color.getHexString(), '#' + m.emissive.getHexString()];
+      });
+    const at = async (state) => {
+      await page.evaluate((state) => window.__setState('sensor.t_living', state), state);
+      return room();
+    };
+    assert.deepEqual(await room(), ['#ff0000', '#ff0000'], 'above 25');
+    assert.deepEqual(await at('20'), ['#008080', '#008080'], 'half way between blue and green');
+    assert.deepEqual(await at('5'), ['#0000ff', '#0000ff'], 'under the first point');
+    assert.deepEqual(await at('unavailable'), ['#888888', '#888888']);
+    assert.deepEqual(await at('unknown'), ['#cccccc', '#cccccc'], 'no row: the colour of the room');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: a colour by state has its limits, and a gradient row has its points',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      entities: [
+        {
+          entity: 'sensor.t_living',
+          type3d: 'color',
+          object_id: 'sofa',
+          colorcondition: [
+            { state: 'on', color: '#ff0000' },
+            { above: 25, color: '#ff0000' },
+            {
+              gradient: [
+                { value: 10, color: '#0000ff' },
+                { value: 30, color: '#ff0000' },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const rows = [...ed.shadowRoot.querySelectorAll('.row.condition')].map((row) => {
+        const out = {};
+        const form = row.querySelector('ha-form');
+        const walk = (s) =>
+          s.forEach((x) =>
+            x.schema
+              ? walk(x.schema)
+              : (out[x.name] = [Object.keys(x.selector || {})[0], form.computeLabel(x), x.selector]),
+          );
+        walk(form.schema);
+        return out;
+      });
+      const adds = [...ed.shadowRoot.querySelectorAll('ha-button.add')].map((b) => b.textContent.trim());
+      // The gradient row: its points are written in the YAML as the card reads them.
+      const form = ed.shadowRoot.querySelectorAll('.row.condition ha-form')[2];
+      const points = [
+        { value: 5, color: '#00ff00' },
+        { value: 15, color: '#ffff00' },
+      ];
+      form.dispatchEvent(new CustomEvent('value-changed', { detail: { value: { ...form.data, gradient: points } } }));
+      await ed.updateComplete;
+      // Add a gradient row.
+      [...ed.shadowRoot.querySelectorAll('ha-button.add')].at(-1).click();
+      return { rows, adds, conditions: JSON.parse(JSON.stringify(ed._config.entities[0].colorcondition)) };
+    });
+    assert.deepEqual(Object.keys(seen.rows[0]), ['state', 'above', 'below', 'color', 'glow']);
+    assert.equal(seen.rows[0].above[0], 'number');
+    assert.equal(seen.rows[0].above[1], 'Above');
+    assert.deepEqual(Object.keys(seen.rows[2]), ['gradient', 'glow']);
+    assert.equal(seen.rows[2].gradient[0], 'object');
+    assert.equal(seen.rows[2].gradient[1], 'Gradient');
+    assert.deepEqual(Object.keys(seen.rows[2].gradient[2].object.fields), ['value', 'color']);
+    assert.equal(seen.rows[2].gradient[2].object.fields.value.label, 'Value');
+    assert.deepEqual(seen.adds, ['Add colour', 'Add gradient']);
+    assert.deepEqual(seen.conditions[2].gradient, [
+      { value: 5, color: '#00ff00' },
+      { value: 15, color: '#ffff00' },
+    ]);
+    assert.deepEqual(seen.conditions[3], { gradient: [] }, 'a new gradient row, with no points yet');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

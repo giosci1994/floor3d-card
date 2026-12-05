@@ -32,6 +32,7 @@ const SWITCH_DEFAULTS: { [key: string]: 'yes' | 'no' } = {
   chips_show: 'yes',
   cameras_show: 'yes',
   markers_show: 'yes',
+  show_object_names: 'no',
   cameras_button: 'yes',
   camera_popup_show: 'yes',
   stars_show: 'yes',

@@ -16,7 +16,8 @@ import { RoomMaps, RoomsHost, RoomView } from './rooms';
 import { EntityHandler, EntityHost, onNewState } from './entity-types';
 import { Trackers } from './trackers';
 import { Showers } from './showers';
-import { Lamps, lightColor, rgbToHex } from './lamps';
+import { Lamps, colorHex, lightColor, rgbToHex } from './lamps';
+import { chooseColor } from './colorcondition';
 import { Screens } from './screens';
 import { Openings, isOpen } from './openings';
 import { Rotating } from './rotating';
@@ -24,9 +25,10 @@ import { Texts } from './texts';
 import { Walls, WallsHost } from './walls';
 import { forgetModels, keepModel, takeModel } from './model-cache';
 import { MarkerOverlay } from './marker-overlay';
+import { ObjectNames, ObjectNamesHost } from './object-names';
 import { Kiosk } from './kiosk';
 import { LOW_SUN_MAP, SUN_MAP, frameLimit, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
-import { CLIMATE_COLORS, activeAlarms, climateAction } from './maps';
+import { CLIMATE_COLORS, activeAlarms, climateAction, colorAt } from './maps';
 import { localize, pickLanguage } from './localize/localize';
 import { STATUS_COLORS, StatusKind } from './boxes';
 //import three.js libraries for 3D rendering
@@ -164,6 +166,8 @@ export class Floor3dCard extends LitElement {
   // The cameras on screen (camera-overlay.ts): their icons over the model, the picture that pops up.
   private _cameras = new CameraOverlay(this._camerasHost(), this._boxes);
   private _markers = new MarkerOverlay(this._camerasHost(), this._boxes);
+  // show_object_names (object-names.ts): the name of the object under the mouse, in a small box.
+  private _names = new ObjectNames(this._namesHost());
   // kiosk: yes (kiosk.ts): the tour of the views, and the way back after a touch.
   private _kiosk = new Kiosk(this._kioskHost());
   private _lowQuality = false; // quality: low, or auto on a weak device (quality.ts)
@@ -182,6 +186,7 @@ export class Floor3dCard extends LitElement {
   private _performActionListener: EventListener;
   private _pointerDownListener: EventListener;
   private _pointerMoveListener: EventListener;
+  private _pointerLeaveListener = (): void => this._names.leave();
   private _pointerUpListener: EventListener;
   private _pointerCancelListener: EventListener;
   private _contextRestoredListener = (): void => this._onContextRestored();
@@ -195,6 +200,7 @@ export class Floor3dCard extends LitElement {
   // Where the view was when the card is built again after a lost context (see _rebuildAfterContextLoss).
   private _keptView?: { position: number[]; target: number[]; levels: boolean[] };
   private _loadingEl?: HTMLElement;
+  private _restoringEl?: HTMLElement; // "Restoring the 3D view": while the WebGL context is lost and the card is built again
   private _pausedEl?: HTMLElement; // paused preview of the card editor: its last picture
   private _urlListener = (): void => this._applyUrlView(true);
   private _urlView?: string | null; // value of the url_parameters.zoom parameter last applied
@@ -344,6 +350,8 @@ export class Floor3dCard extends LitElement {
     this._clearPendingTap();
     this._boxes.disconnect();
     this._cameras.disconnect();
+    this._markers.disconnect();
+    this._names.disconnect();
     this._kiosk.stop();
     // The preview going away while the editor is paused (Home Assistant replaces it at every change
     // of the config): the next one shows its last picture, with the camera where it was.
@@ -478,6 +486,7 @@ export class Floor3dCard extends LitElement {
     clearTimeout(this._contextTimer);
     this._contextTimer = undefined;
     this._contextLost = false;
+    this._showRestoring(false);
     if (!this._renderer || !this._modelready) return;
     for (const light of this._shadowLights) {
       if (light.castShadow) {
@@ -495,6 +504,7 @@ export class Floor3dCard extends LitElement {
   private _onContextLost(): void {
     if (!this._renderer || !this._modelready) return;
     this._contextLost = true;
+    this._showRestoring(true);
     clearTimeout(this._contextTimer);
     this._contextTimer = window.setTimeout(() => this._checkContext(), this._contextWaitMs);
   }
@@ -531,6 +541,24 @@ export class Floor3dCard extends LitElement {
       levels: (this._displaylevels || []).slice(),
     };
     this.rerender();
+  }
+
+  // A light line at the bottom of the card while the browser has taken the context away and the model
+  // is not back yet (the wait, then the rebuild): in place of a black or empty card. Removed when the
+  // context comes back or the model is drawn again.
+  private _showRestoring(on: boolean): void {
+    if (!on) {
+      this._restoringEl?.remove();
+      this._restoringEl = undefined;
+      return;
+    }
+    if (!this._card || (this._restoringEl && this._card.contains(this._restoringEl))) return;
+    const el = document.createElement('div');
+    el.className = 'f3d-restoring';
+    el.setAttribute('role', 'status');
+    el.textContent = this._t('restoring');
+    this._card.appendChild(el);
+    this._restoringEl = el;
   }
 
   // The view of _keptView, once the model is back.
@@ -694,6 +722,7 @@ export class Floor3dCard extends LitElement {
     const el = this._content;
     el.addEventListener('pointerdown', this._pointerDownListener);
     el.addEventListener('pointermove', this._pointerMoveListener);
+    el.addEventListener('pointerleave', this._pointerLeaveListener);
     el.addEventListener('pointerup', this._pointerUpListener);
     el.addEventListener('pointercancel', this._pointerCancelListener);
     el.addEventListener('keydown', this._performActionListener);
@@ -708,6 +737,8 @@ export class Floor3dCard extends LitElement {
     if (!el) return;
     el.removeEventListener('pointerdown', this._pointerDownListener);
     el.removeEventListener('pointermove', this._pointerMoveListener);
+    el.removeEventListener('pointerleave', this._pointerLeaveListener);
+    this._names.hide();
     el.removeEventListener('pointerup', this._pointerUpListener);
     el.removeEventListener('pointercancel', this._pointerCancelListener);
     el.removeEventListener('keydown', this._performActionListener);
@@ -720,12 +751,15 @@ export class Floor3dCard extends LitElement {
   // press, anything else (rotating, panning, pinching) belongs to the camera controls.
   private _onPointerDown(e: PointerEvent): void {
     this._cancelTap();
+    // show_object_names: Alt + click copies the name of the object, and is not a tap on it.
+    if (this._names.altClick(e)) return;
     if (!e.isPrimary || (e.pointerType == 'mouse' && e.button != 0)) return;
     this._tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), long: false };
     this._longpressTimeout = setTimeout(() => this._onLongPress(), 550);
   }
 
   private _onPointerMove(e: PointerEvent): void {
+    this._names.move(e);
     if (!this._tap) return;
     if (!e.isPrimary) {
       this._cancelTap(); // second finger: pinch
@@ -1710,6 +1744,7 @@ export class Floor3dCard extends LitElement {
 
     if (this._content && this._renderer) {
       this._modelready = true;
+      this._showRestoring(false);
       this._toEditor({ objects: this._modelObjectNames() });
       this._levelbar = document.createElement('div');
       this._zoombar = document.createElement('div');
@@ -3152,6 +3187,24 @@ export class Floor3dCard extends LitElement {
     };
   }
 
+  private _namesHost(): ObjectNamesHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    return {
+      get card() {
+        return card._card;
+      },
+      get config() {
+        return card._config;
+      },
+      get editorPreview() {
+        return card._isEditorPreview();
+      },
+      t: (key) => card._t(key),
+      nameAt: (x, y) => card._getintersect(x, y)[0]?.object.name || undefined,
+    };
+  }
+
   // Menus at the top right: views and, with rooms configured, the room colours.
   private _renderMenus(): void {
     if (this._zoommenu)
@@ -3367,7 +3420,7 @@ export class Floor3dCard extends LitElement {
     });
   }
 
-  // color: the colour of the first colorcondition whose state is the state of the entity, glowing in
+  // color: the colour of the first colorcondition that fits the state (a state, then above/below, then a gradient: see colorcondition.ts), glowing in
   // it with the glow of the condition (none without); else, with color.light: yes, the colour of the
   // light while it is on (see _lightGlow); else the material of the model. Objects of several
   // materials keep them.
@@ -3383,20 +3436,18 @@ export class Floor3dCard extends LitElement {
         const cloned: any = this._clonedmaterial[index][j];
         let color: string | undefined;
         let emissive: { color: string; intensity: number } | undefined;
-        const conditions = item.colorcondition && typeof item.colorcondition === 'object' ? item.colorcondition : {};
-        for (const condition of Object.values(conditions) as any[]) {
-          if (condition && this._states[index] == condition.state) {
-            const colorarray = String(condition.color).split(',');
-            color =
-              colorarray.length == 3
-                ? rgbToHex(Number(colorarray[0]), Number(colorarray[1]), Number(colorarray[2]))
-                : condition.color;
-            // glow: the objects also shine in that colour, so that a dark object or one with a
-            // texture (a console that turns on) shows it.
-            const shine = this._num(condition.glow, NaN);
-            if (shine >= 0) emissive = { color, intensity: shine };
-            break;
-          }
+        // A state, then limits (above, below), then a gradient: see colorcondition.ts.
+        const choice = chooseColor(item.colorcondition, this._states[index], colorAt, colorHex);
+        if (choice) {
+          const colorarray = String(choice.color).split(',');
+          color =
+            colorarray.length == 3
+              ? rgbToHex(Number(colorarray[0]), Number(colorarray[1]), Number(colorarray[2]))
+              : choice.color;
+          // glow: the objects also shine in that colour, so that a dark object or one with a
+          // texture (a console that turns on) shows it.
+          const shine = this._num(choice.glow, NaN);
+          if (shine >= 0) emissive = { color, intensity: shine };
         }
         if (color === undefined && glow) {
           color = glow.color;

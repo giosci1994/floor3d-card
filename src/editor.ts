@@ -47,6 +47,7 @@ import {
   cameraPopupSchema,
   cameraSchema,
   colorConditionSchema,
+  colorGradientSchema,
   imageOverrideSchema,
   entityActionsSchema,
   entitySchema,
@@ -1074,7 +1075,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       html`
         <ha-expansion-panel outlined .header=${this._t('ui.actions_panel')}>
           <div class="panel">
-            ${this._form(entityActionsSchema(), entity, (value) => onChange(dropEmpty({ ...value })))}
+            ${this._form(entityActionsSchema(entity), entity, (value) => onChange(dropEmpty({ ...value })))}
           </div>
         </ha-expansion-panel>
       `,
@@ -1083,13 +1084,16 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
 
   private _renderColorConditions(list: ListKey, index: number, entity: any): TemplateResult {
     const conditions: any[] = Array.isArray(entity.colorcondition) ? entity.colorcondition : [];
+    const glow = entity.type3d === 'color';
     return this._renderRows(
       this._t('headings.colorcondition'),
       conditions,
       (next) => this._setItem(list, index, { ...entity, colorcondition: next }),
-      colorConditionSchema(entity.type3d === 'color'),
+      // A row with a gradient has its points, any other the state or the limits and a colour.
+      (row) => (Array.isArray(row.gradient) ? colorGradientSchema(glow) : colorConditionSchema(glow)),
       this._t('ui.add_colour'),
       { state: '', color: '' },
+      { label: this._t('ui.add_gradient'), blank: { gradient: [] } },
     );
   }
 
@@ -1114,9 +1118,11 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     heading: string,
     rows: any[],
     set: (next: any[]) => void,
-    schema: Schema[],
+    schema: Schema[] | ((row: any) => Schema[]),
     add: string,
     blank: any,
+    // A second button that adds a row of another kind.
+    other?: { label: string; blank: any },
   ): TemplateResult {
     return html`
       <div class="heading">${heading}</div>
@@ -1135,7 +1141,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
             (c, i) => html`
               <div class="row condition">
                 <div class="handle"><ha-svg-icon .path=${mdiDragHorizontalVariant}></ha-svg-icon></div>
-                ${this._form(schema, c, (value) => {
+                ${this._form(typeof schema === 'function' ? schema(c) : schema, c, (value) => {
                   const next = rows.slice();
                   next[i] = dropEmpty({ ...value });
                   set(next);
@@ -1153,6 +1159,13 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       <ha-button class="add" @click=${() => set([...rows, { ...blank }])}>
         <ha-svg-icon slot="start" .path=${mdiPlus}></ha-svg-icon>${add}
       </ha-button>
+      ${
+        other
+          ? html`<ha-button class="add" @click=${() => set([...rows, JSON.parse(JSON.stringify(other.blank))])}>
+              <ha-svg-icon slot="start" .path=${mdiPlus}></ha-svg-icon>${other.label}
+            </ha-button>`
+          : nothing
+      }
     `;
   }
 

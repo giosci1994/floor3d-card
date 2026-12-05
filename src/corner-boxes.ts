@@ -267,6 +267,23 @@ export class CornerBoxes {
     if (entityId) fireEvent(this.host.element, 'hass-more-info', { entityId });
   }
 
+  // An action of Home Assistant (tap_action...) of an entity, run by Home Assistant as for its own
+  // cards: the hass-action event with the actions of the entity and the one wanted. "none" does nothing.
+  public runAction(
+    entityId: string,
+    actions: Partial<Record<'tap_action' | 'hold_action' | 'double_tap_action', { action: string }>>,
+    which: 'tap' | 'hold' | 'double_tap',
+  ): void {
+    const wanted = actions[(which + '_action') as 'tap_action'];
+    if (!wanted || wanted.action === 'none') return;
+    const config: any = { entity: entityId };
+    (['tap', 'hold', 'double_tap'] as const).forEach((kind) => {
+      const action = actions[(kind + '_action') as 'tap_action'];
+      if (action) config[kind + '_action'] = action;
+    });
+    fireEvent(this.host.element, 'hass-action', { config, action: which });
+  }
+
   // A box that opens its entity wherever it is tapped (weather, alarm panel).
   private _wholeBox(box: HTMLElement, entityId: string, label: string): void {
     box.setAttribute('role', 'button');
