@@ -344,6 +344,7 @@ export class Floor3dCard extends LitElement {
     this._clearPendingTap();
     this._boxes.disconnect();
     this._cameras.disconnect();
+    this._markers.disconnect();
     this._kiosk.stop();
     // The preview going away while the editor is paused (Home Assistant replaces it at every change
     // of the config): the next one shows its last picture, with the camera where it was.

@@ -779,6 +779,11 @@ export const markerSchema = (): Schema[] => [
   entity('entity'),
   row(text('name'), { name: 'icon', selector: { icon: {} } }),
   { ...bool('state'), label_key: 'marker_state', helper_key: 'marker_state' },
+  // What a tap, a long press and two taps do instead of opening the entity (2.16.0).
+  ...(['tap_action', 'hold_action', 'double_tap_action'] as const).map((name): Schema => ({
+    ...action(name),
+    helper_key: 'marker_' + name,
+  })),
 ];
 export const markerPlaceSchema = (): Schema[] => [
   vector('position'),

@@ -108,7 +108,7 @@ See [Cameras of the house](/floor3d-card/features/cameras/).
 
 | Option | Default | |
 | --- | --- | --- |
-| `markers` | | Any entities as chips over the model: `entity`, `position` or `object_id`, `level`, `name`, `icon`, `state`. |
+| `markers` | | Any entities as chips over the model: `entity`, `position` or `object_id`, `level`, `name`, `icon`, `state`, `tap_action`, `hold_action`, `double_tap_action`. |
 | `markers_show` | `yes` | The markers. |
 
 See [Markers](/floor3d-card/features/markers/).

@@ -13,6 +13,13 @@ function point(value: unknown): [number, number, number] | undefined {
   return numbers.every((n: number) => isFinite(n)) ? (numbers as [number, number, number]) : undefined;
 }
 
+// An action as Home Assistant's own cards write it: the card hands it to Home Assistant (hass-action).
+export interface MarkerAction {
+  action: string;
+  [key: string]: any;
+}
+const ACTIONS = ['tap_action', 'hold_action', 'double_tap_action'] as const;
+
 export interface MarkerItem {
   entity: string;
   position?: [number, number, number]; // a point of the model, as the place of a camera
@@ -21,6 +28,10 @@ export interface MarkerItem {
   name?: string;
   icon?: string;
   state: boolean; // the state next to the icon (state: no, only the icon)
+  // What a tap, a long press and two taps do instead of opening the entity (2.16.0), only when set.
+  tap_action?: MarkerAction;
+  hold_action?: MarkerAction;
+  double_tap_action?: MarkerAction;
 }
 
 // States of an entity that is on, open or doing something: the marker takes the colour of the theme.
@@ -29,7 +40,8 @@ export const markerActive = (state: string | undefined): boolean => !!state && A
 
 const no = (value: unknown): boolean => value === false || value === 'no';
 
-// markers: entity ids, or { entity, position, object_id, level, name, icon, state }. A marker
+// markers: entity ids, or { entity, position, object_id, level, name, icon, state, tap_action, hold_action,
+// double_tap_action }. A marker
 // without a place (neither a position nor an object) is left out.
 export function markerList(value: unknown): MarkerItem[] {
   return (Array.isArray(value) ? value : value ? [value] : [])
@@ -45,6 +57,10 @@ export function markerList(value: unknown): MarkerItem[] {
         icon: m.icon ? String(m.icon) : undefined,
         state: !no(m.state),
       };
+      ACTIONS.forEach((key) => {
+        const action = m[key];
+        if (action && typeof action === 'object' && typeof action.action === 'string') marker[key] = action;
+      });
       return marker.position || marker.object_id ? marker : null;
     })
     .filter((m): m is MarkerItem => !!m);

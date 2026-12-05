@@ -8,16 +8,30 @@ import { CamerasHost, placeOver } from './camera-overlay';
 import { CornerBoxes } from './corner-boxes';
 import { MarkerItem, markerActive, markerList } from './markers';
 
+const HOLD_MS = 550; // a press this long is a long press (as on the model)
+const DOUBLE_TAP_MS = 250; // a marker with a double_tap_action waits this long for a second tap
+
 export class MarkerOverlay {
   // The layer of the markers, each marker with its element, and what they showed last.
   private _layer?: HTMLElement;
   private _marks: { el: HTMLElement; marker: MarkerItem }[] = [];
   private _key?: string;
+  // A long press under way, whether it went off (the click that follows is not a tap), and the first
+  // tap of a marker with a double_tap_action, waiting to see if a second one comes.
+  private _holdTimer?: number;
+  private _held = false;
+  private _pending?: { el: EventTarget; timer: number; run: () => void };
 
   constructor(
     private host: CamerasHost,
     private boxes: CornerBoxes,
   ) {}
+
+  // The card is gone from the page: no long press or tap left waiting.
+  public disconnect(): void {
+    this._release();
+    this._clearPending();
+  }
 
   // The markers let the taps through to the model while the editor picks a point.
   public setPicking(picking: boolean): void {
@@ -35,6 +49,7 @@ export class MarkerOverlay {
     if (!force && key === this._key) return;
     this._key = key;
     if (!markers.length) {
+      this._clearPending();
       if (this._layer) this._layer.remove();
       this._layer = undefined;
       this._marks = [];
@@ -68,10 +83,12 @@ export class MarkerOverlay {
           class="f3d-marker ${markerActive(stateObj && stateObj.state) ? 'on' : ''} ${off ? 'off' : ''}"
           title=${value ? name + ': ' + value : name}
           aria-label=${value ? name + ': ' + value : name}
-          @click=${(ev: Event) => {
-            ev.stopPropagation();
-            this.boxes.moreInfo(m.entity);
-          }}
+          @click=${(ev: Event) => this._tap(ev, m)}
+          @pointerdown=${(ev: PointerEvent) => this._press(ev, m)}
+          @pointerup=${() => this._release()}
+          @pointercancel=${() => this._release()}
+          @pointerleave=${() => this._release()}
+          @contextmenu=${(ev: Event) => m.hold_action && ev.preventDefault()}
         >
           ${
             icon || !stateObj
@@ -86,6 +103,72 @@ export class MarkerOverlay {
     const elements = Array.from(this._layer.querySelectorAll('.f3d-marker')) as HTMLElement[];
     this._marks = elements.map((el, i) => ({ el, marker: markers[i] }));
     this.place();
+  }
+
+  // A tap on a marker. With tap_action or double_tap_action and click: yes (as for the objects of the
+  // model) Home Assistant runs them; otherwise, or without a tap_action, the entity opens as before.
+  // With a double_tap_action the tap waits DOUBLE_TAP_MS for a second one on the same marker.
+  private _tap(ev: Event, m: MarkerItem): void {
+    ev.stopPropagation();
+    if (this._held) {
+      this._held = false; // the click after a long press that already ran its hold_action
+      return;
+    }
+    const open = (): void => this.boxes.moreInfo(m.entity);
+    if (!switchOn(this.host.config, 'click', false) || !(m.tap_action || m.double_tap_action)) {
+      this._flushPending();
+      open();
+      return;
+    }
+    const single = (): void => {
+      this._pending = undefined;
+      if (m.tap_action) this.boxes.runAction(m.entity, m, 'tap');
+      else open();
+    };
+    if (!m.double_tap_action) {
+      this._flushPending();
+      single();
+      return;
+    }
+    const el = ev.currentTarget as EventTarget;
+    if (this._pending && this._pending.el === el) {
+      this._clearPending();
+      this.boxes.runAction(m.entity, m, 'double_tap');
+      return;
+    }
+    this._flushPending(); // the first tap on another marker doesn't wait any longer
+    this._pending = { el, timer: window.setTimeout(single, DOUBLE_TAP_MS), run: single };
+  }
+
+  // A press on a marker with a hold_action: held still for HOLD_MS, it runs the action (the card does
+  // the same on the model, with hold_action in both cases of click).
+  private _press(ev: PointerEvent, m: MarkerItem): void {
+    this._release();
+    this._held = false;
+    if (!m.hold_action || !ev.isPrimary || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    this._holdTimer = window.setTimeout(() => {
+      this._holdTimer = undefined;
+      this._held = true;
+      this.boxes.runAction(m.entity, m, 'hold');
+    }, HOLD_MS);
+  }
+
+  private _release(): void {
+    clearTimeout(this._holdTimer);
+    this._holdTimer = undefined;
+  }
+
+  private _clearPending(): void {
+    if (this._pending) clearTimeout(this._pending.timer);
+    this._pending = undefined;
+  }
+
+  // Runs now the tap that was waiting for a second one.
+  private _flushPending(): void {
+    const pending = this._pending;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.run();
   }
 
   // After every frame: each marker over its point of the model, or over the middle of the top of its

@@ -4803,3 +4803,183 @@ test(
     await page.close();
   },
 );
+
+test(
+  'markers: tap_action, hold_action and double_tap_action go to Home Assistant as hass-action with click: yes; without them a tap opens the entity',
+  { timeout: TIMEOUT },
+  async () => {
+    const tapAction = { action: 'toggle' };
+    const holdAction = { action: 'navigate', navigation_path: '/lovelace/kitchen' };
+    const doubleAction = { action: 'perform-action', perform_action: 'light.turn_on', data: { brightness: 100 } };
+    const markers = [
+      // The three of Home Assistant.
+      {
+        entity: 'light.lamp_1',
+        position: [500, 150, 700],
+        state: 'no',
+        tap_action: tapAction,
+        hold_action: holdAction,
+        double_tap_action: doubleAction,
+      },
+      // Only a tap_action: at once.
+      { entity: 'light.lamp_2', position: [900, 150, 500], state: 'no', tap_action: { action: 'url', url_path: '/x' } },
+      // Only a hold_action: a tap still opens the entity.
+      { entity: 'light.lamp_3', position: [300, 150, 300], state: 'no', hold_action: { action: 'more-info' } },
+      // No action at all.
+      { entity: 'light.lamp_4', position: [700, 150, 900], state: 'no' },
+      // none: nothing happens.
+      { entity: 'light.lamp_5', position: [100, 150, 800], state: 'no', tap_action: { action: 'none' } },
+    ];
+    const watch = async (extra) => {
+      const { page, errors } = await open(house({ markers, ...extra }));
+      await page.evaluate(() => {
+        const card = window.__card;
+        window.__acts = [];
+        window.__info = [];
+        card.addEventListener('hass-action', (e) => window.__acts.push(JSON.parse(JSON.stringify(e.detail))));
+        card.addEventListener('hass-more-info', (e) => window.__info.push(e.detail.entityId));
+      });
+      return { page, errors };
+    };
+    const spots = (page) =>
+      page.evaluate(() =>
+        [...window.__card.shadowRoot.querySelectorAll('.f3d-marker')].map((el) => {
+          const r = el.getBoundingClientRect();
+          return [Math.round((r.left + r.right) / 2), Math.round((r.top + r.bottom) / 2)];
+        }),
+      );
+    const seen = (page) => page.evaluate(() => ({ acts: window.__acts, info: window.__info }));
+    const reset = (page) =>
+      page.evaluate(() => {
+        window.__acts.length = window.__info.length = 0;
+      });
+    const hold = async (page, [x, y]) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.waitForTimeout(700);
+      await page.mouse.up();
+    };
+
+    let { page, errors } = await watch({ click: 'yes' });
+    const at = await spots(page);
+    assert.equal(at.length, 5);
+    const full = {
+      entity: 'light.lamp_1',
+      tap_action: tapAction,
+      hold_action: holdAction,
+      double_tap_action: doubleAction,
+    };
+
+    // A tap on the first waits for a second one, then goes as a tap.
+    await page.mouse.click(...at[0]);
+    assert.deepEqual(await seen(page), { acts: [], info: [] }, 'the tap waits');
+    await until(page, () => window.__acts.length > 0, null, 'the tap goes');
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'tap' }], info: [] });
+    await reset(page);
+    // Two taps: the double tap, and not the tap.
+    await page.mouse.click(...at[0]);
+    await page.mouse.click(...at[0]);
+    await until(page, () => window.__acts.length > 0, null, 'the double tap goes');
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'double_tap' }], info: [] });
+    await reset(page);
+    // A long press: the hold, and no tap after it, not even opening the entity.
+    await hold(page, at[0]);
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'hold' }], info: [] });
+    await reset(page);
+
+    // Only a tap_action: at once, with its own configuration alone.
+    await page.mouse.click(...at[1]);
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_2', tap_action: { action: 'url', url_path: '/x' } }, action: 'tap' }],
+      info: [],
+    });
+    await reset(page);
+
+    // Only a hold_action: the tap opens the entity, the long press runs the action.
+    await page.mouse.click(...at[2]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_3'] });
+    await reset(page);
+    await hold(page, at[2]);
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_3', hold_action: { action: 'more-info' } }, action: 'hold' }],
+      info: [],
+    });
+    await reset(page);
+
+    // No action: as it always was.
+    await page.mouse.click(...at[3]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_4'] });
+    await reset(page);
+
+    // none: nothing, not even opening the entity.
+    await page.mouse.click(...at[4]);
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [], info: [] });
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Without click: a tap and two taps open the entity as before; the long press still runs its action.
+    ({ page, errors } = await watch({}));
+    await page.mouse.click(...at[0]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_1'] }, 'the tap opens the entity at once');
+    await reset(page);
+    await page.mouse.click(...at[0]);
+    await page.mouse.click(...at[0]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_1', 'light.lamp_1'] });
+    await reset(page);
+    await page.mouse.click(...at[4]);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_5'] }, 'none is ignored too');
+    await reset(page);
+    await hold(page, at[0]);
+    assert.deepEqual(await seen(page), { acts: [{ config: full, action: 'hold' }], info: [] });
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: a marker has the three selectors of Home Assistant for its actions',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({ markers: [{ entity: 'light.lamp_1', object_id: 'lamp_1' }] });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      ed._view = { list: 'markers', index: 0 };
+      await ed.updateComplete;
+      const out = {};
+      const walk = (form, s) =>
+        s.forEach((x) =>
+          x.schema ? walk(form, x.schema) : (out[x.name] = [Object.keys(x.selector || {})[0], form.computeLabel(x)]),
+        );
+      [...ed.shadowRoot.querySelectorAll('ha-form')].forEach((form) => walk(form, form.schema));
+      const form = [...ed.shadowRoot.querySelectorAll('ha-form')].find((f) =>
+        JSON.stringify(f.schema).includes('tap_action'),
+      );
+      form.dispatchEvent(
+        new CustomEvent('value-changed', {
+          detail: {
+            value: { ...form.data, hold_action: { action: 'navigate', navigation_path: '/x' }, tap_action: '' },
+          },
+        }),
+      );
+      return { out, marker: ed._config.markers[0] };
+    });
+    for (const name of ['tap_action', 'hold_action', 'double_tap_action'])
+      assert.equal(seen.out[name][0], 'ui_action', name + ' is the selector of Home Assistant');
+    assert.equal(seen.out.hold_action[1], 'Hold action');
+    assert.deepEqual(seen.marker.hold_action, { action: 'navigate', navigation_path: '/x' });
+    assert.equal('tap_action' in seen.marker, false, 'an empty one is left out');
+    assert.equal(seen.marker.object_id, 'lamp_1');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
