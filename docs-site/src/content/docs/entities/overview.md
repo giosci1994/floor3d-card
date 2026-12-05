@@ -23,6 +23,9 @@ entities:
 | `object_id` | required | The object, a name with `*` or an `<object group>`: see [Objects and groups](/floor3d-card/model/objects/). |
 | `action` | `default` | What a tap does: `default` (the action of the type), `more-info` (the details of the entity), `overlay` (its name and state in the overlay panel). |
 | `long_press_action` | `more-info` with `click: yes` | What a long press does: the same choices. |
+| `tap_action` | none | An [action of Home Assistant](#actions-of-home-assistant) for a tap. When set, it takes the place of `action`. |
+| `hold_action` | none | The same for a long press. When set, it takes the place of `long_press_action`. |
+| `double_tap_action` | none | The same for two taps. |
 | `entity_template` | none | A template that changes the state the card reads (below). |
 
 The options of a type go in a block with its name: `light:` for a light, `door:` for a door. A type without options needs no block.
@@ -63,6 +66,33 @@ entities:
     object_id: Kitchen_floor
     action: overlay
 ```
+
+## Actions of Home Assistant
+
+Since 2.15.0 an entity can have `tap_action`, `hold_action` and `double_tap_action` written as in the cards of Home Assistant: `more-info`, `toggle`, `navigate`, `url`, `perform-action` (or `call-service`) with its `data` and `target`, `assist` or `none`. The card hands them to Home Assistant, which runs them as it does for its own cards, with `confirmation` and the rest. The editor has the selector of Home Assistant for the three, in the *Tap, long press, double tap and template* panel of the entity.
+
+```yaml
+entities:
+  - entity: light.kitchen
+    type3d: light
+    object_id: Kitchen_lamp
+    tap_action:
+      action: toggle
+    hold_action:
+      action: more-info
+    double_tap_action:
+      action: perform-action
+      perform_action: light.turn_on
+      data:
+        brightness_pct: 100
+      target:
+        entity_id: light.kitchen
+```
+
+- `tap_action` and `double_tap_action` work with `click: yes`, like the other taps on the model: then an entity with one of them answers to a **single tap**, and a double click on it no longer runs the action of its type. With `click` off they are ignored and the entity keeps the double click of its type. `hold_action` works in both cases, like `long_press_action`.
+- Without `tap_action` the tap is `action`, and without `hold_action` the long press is `long_press_action`, as before: a configuration without the new options behaves as in 2.14.0. `action: none` does nothing, and not even `action` runs then.
+- With a `double_tap_action` a single tap on the object **waits a quarter of a second** to see if a second one comes. Objects without it answer at once.
+- In the editor with the choice of an object (`selectionMode`) the taps only select, as before.
 
 ## Templates
 

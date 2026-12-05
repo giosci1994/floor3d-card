@@ -200,8 +200,9 @@
           .forEach((s) => s.callback({ type: s.message.forecast_type, forecast }));
       const mkHass = (st) => ({
         states: st,
-        callService: (d, s, data) => {
-          window.__calls.push([d, s, data]);
+        callService: (d, s, data, target) => {
+          // A target is the fourth item: a call without one is the three it always was.
+          window.__calls.push(target === undefined ? [d, s, data] : [d, s, data, target]);
           return Promise.resolve();
         },
         language: 'en',

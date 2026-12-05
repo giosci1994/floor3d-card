@@ -4,8 +4,8 @@ import { HomeAssistant, LovelaceCardEditor, fireEvent, forwardHaptic } from './h
 // The editor is loaded on demand by getConfigElement(): devices that only show the card never download it.
 import { HassEntity } from 'home-assistant-js-websocket';
 import { createObjectGroupConfigArray, getLovelace } from './helpers';
-import { matchObjects, normalizeConfig, objectPattern, switchOn } from './config';
-import type { Floor3dCardConfig, EntityConfig, EntityObjects } from './types';
+import { isObject, matchObjects, normalizeConfig, objectPattern, switchOn } from './config';
+import type { ActionConfig, Floor3dCardConfig, EntityConfig, EntityObjects } from './types';
 import { CARD_VERSION, EDITOR_EVENT, PREVIEW_EVENT } from './const';
 import { previewState } from './preview';
 import { cardStyles } from './styles';
@@ -25,7 +25,7 @@ import { Walls, WallsHost } from './walls';
 import { forgetModels, keepModel, takeModel } from './model-cache';
 import { MarkerOverlay } from './marker-overlay';
 import { Kiosk } from './kiosk';
-import { LOW_SUN_MAP, SUN_MAP, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
+import { LOW_SUN_MAP, SUN_MAP, frameLimit, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
 import { CLIMATE_COLORS, activeAlarms, climateAction } from './maps';
 import { localize, pickLanguage } from './localize/localize';
 import { STATUS_COLORS, StatusKind } from './boxes';
@@ -42,6 +42,11 @@ import { Object3D } from 'three';
 
 const LIGHT_ANIMATION_FRAME_MS = 33; // only trackers or the shower moving: at most 30 frames per second
 const MOVING_SHADOW_MS = 300; // shadows of a moving door: redrawn at most this often, and at the end
+const DOUBLE_TAP_MS = 250; // an object with a double_tap_action waits this long for a second tap
+const FRAME_SLACK_MS = 4; // max_fps: a frame this much earlier than its time still counts (see _animationLoop)
+const CONTEXT_WAIT_MS = 3000; // a lost WebGL context that doesn't come back by itself: the card is built again after this
+const CONTEXT_REBUILDS = 3; // at most this many rebuilds after a lost context...
+const CONTEXT_REBUILD_WINDOW_MS = 60000; // ...in this time, so that a device that loses it all the time doesn't loop
 
 // A point of the model that hides what is behind it: not on a hidden object (type3d: hide, or under a
 // hidden parent), nor on a material you see through (transparent with opacity under 0.5: the glass of
@@ -162,6 +167,7 @@ export class Floor3dCard extends LitElement {
   // kiosk: yes (kiosk.ts): the tour of the views, and the way back after a touch.
   private _kiosk = new Kiosk(this._kioskHost());
   private _lowQuality = false; // quality: low, or auto on a weak device (quality.ts)
+  private _frameMs = 0; // the least time between two frames of the animation loop (max_fps); 0: none
   private _lastFrameTime?: number | null; // timestamp of the previous animation frame
   private _lastRenderTime = 0;
   private _lastShadowTime = 0;
@@ -179,11 +185,22 @@ export class Floor3dCard extends LitElement {
   private _pointerUpListener: EventListener;
   private _pointerCancelListener: EventListener;
   private _contextRestoredListener = (): void => this._onContextRestored();
+  private _contextLostListener = (): void => this._onContextLost();
+  private _visibilityListener = (): void => this._checkContext();
+  private _contextLost = false; // the browser took the WebGL context away and it hasn't come back
+  private _contextWaitMs = CONTEXT_WAIT_MS;
+  private _contextWindowMs = CONTEXT_REBUILD_WINDOW_MS;
+  private _contextTimer?: number;
+  private _contextRebuilds: number[] = []; // when the card was built again after a lost context
+  // Where the view was when the card is built again after a lost context (see _rebuildAfterContextLoss).
+  private _keptView?: { position: number[]; target: number[]; levels: boolean[] };
   private _loadingEl?: HTMLElement;
   private _pausedEl?: HTMLElement; // paused preview of the card editor: its last picture
   private _urlListener = (): void => this._applyUrlView(true);
   private _urlView?: string | null; // value of the url_parameters.zoom parameter last applied
   private _longpressTimeout: any;
+  // The first tap on an object with a double_tap_action, waiting to see if a second one comes.
+  private _pendingTap?: { entity: EntityConfig; timer: any; run: () => void };
   // A press on the model: becomes a tap or a long press unless the finger moves (then it is a drag).
   private _tap?: { id: number; x: number; y: number; t: number; long: boolean } | null;
   private _changeListener: () => void;
@@ -276,12 +293,14 @@ export class Floor3dCard extends LitElement {
     // Home Assistant fires location-changed when it navigates; popstate is the back button.
     window.addEventListener('location-changed', this._urlListener);
     window.addEventListener('popstate', this._urlListener);
+    document.addEventListener('visibilitychange', this._visibilityListener);
 
     this._intersectionObserver = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
           this._isVisible = entry.isIntersecting;
           this._startOrStopAnimationLoop();
+          if (this._isVisible) this._checkContext();
         });
       },
       { threshold: 0.1 },
@@ -293,6 +312,7 @@ export class Floor3dCard extends LitElement {
         this._resizeObserver.observe(this._card);
       }
       this._startOrStopAnimationLoop();
+      this._checkContext(); // the context may have been lost while the card was away
 
       if (this._ispanel() || this._issidebar()) {
         this._resizeCanvas();
@@ -310,6 +330,9 @@ export class Floor3dCard extends LitElement {
     window.removeEventListener(EDITOR_EVENT, this._editorListener);
     window.removeEventListener('location-changed', this._urlListener);
     window.removeEventListener('popstate', this._urlListener);
+    document.removeEventListener('visibilitychange', this._visibilityListener);
+    clearTimeout(this._contextTimer);
+    this._contextTimer = undefined;
     if (this._intersectionObserver) {
       this._intersectionObserver.disconnect();
     }
@@ -318,6 +341,7 @@ export class Floor3dCard extends LitElement {
     this._resizeObserver.disconnect();
 
     this._cancelTap();
+    this._clearPendingTap();
     this._boxes.disconnect();
     this._cameras.disconnect();
     this._kiosk.stop();
@@ -357,6 +381,8 @@ export class Floor3dCard extends LitElement {
       this._config = { ...this._config, header: 'no', hideLevelsMenu: 'yes', hideMapMenu: 'yes', cameras_button: 'no' };
     }
     this._lowQuality = lowQuality(this._config, thisDevice());
+    const fps = frameLimit(this._config, this._lowQuality);
+    this._frameMs = fps ? 1000 / fps : 0;
     // A card with only rooms (maps, alarms) may have no entities: the states were never read then,
     // so the rooms didn't change and the canvas kept its first size.
     if (!Array.isArray(this._config.entities)) this._config.entities = [];
@@ -393,6 +419,9 @@ export class Floor3dCard extends LitElement {
     // Nothing to rebuild yet: the model is shown for the first time when the card is displayed.
     if (!this._renderer || !this._controls) return;
     this._kiosk.stop();
+    clearTimeout(this._contextTimer);
+    this._contextTimer = undefined;
+    this._contextLost = false;
     this._removeInputListeners();
     this._controls.removeEventListener('change', this._changeListener);
     this._controls.removeEventListener('start', this._controlsStartListener);
@@ -436,14 +465,19 @@ export class Floor3dCard extends LitElement {
     });
     textures.forEach((texture) => texture.dispose());
     this._renderer.domElement.removeEventListener('webglcontextrestored', this._contextRestoredListener);
+    this._renderer.domElement.removeEventListener('webglcontextlost', this._contextLostListener);
     this._renderer.dispose();
-    this._renderer.forceContextLoss();
+    // A context that is already lost can't be lost again (the browser logs an error).
+    if (!this._renderer.getContext().isContextLost()) this._renderer.forceContextLoss();
   }
 
   // The browser can take the WebGL context away (an app in the background on a phone, a GPU
   // reset) and give it back later. three.js uploads the model again by itself, but the card
   // draws only when something changes: without this the canvas stayed empty until a touch.
   private _onContextRestored(): void {
+    clearTimeout(this._contextTimer);
+    this._contextTimer = undefined;
+    this._contextLost = false;
     if (!this._renderer || !this._modelready) return;
     for (const light of this._shadowLights) {
       if (light.castShadow) {
@@ -453,6 +487,62 @@ export class Floor3dCard extends LitElement {
     }
     this._renderer.shadowMap.needsUpdate = true;
     this._render();
+  }
+
+  // The browser took the WebGL context away (three.js already keeps the browser from giving up on it
+  // with preventDefault). If it doesn't come back in a few seconds, the card is built again: before,
+  // it stayed black until the page was loaded again.
+  private _onContextLost(): void {
+    if (!this._renderer || !this._modelready) return;
+    this._contextLost = true;
+    clearTimeout(this._contextTimer);
+    this._contextTimer = window.setTimeout(() => this._checkContext(), this._contextWaitMs);
+  }
+
+  // The card is shown again (or connected again, or the page is back) and its context is still lost:
+  // no need to wait for the end of the time.
+  private _checkContext(): void {
+    if (!this._renderer || !this._modelready || !this._renderer.getContext().isContextLost()) return;
+    // A card out of sight or a page in the background has no use for a new context: the next time
+    // it is shown comes here again.
+    if (this._isVisible === false || document.hidden) return;
+    const now = Date.now();
+    this._contextRebuilds = this._contextRebuilds.filter((t) => now - t < this._contextWindowMs);
+    if (this._contextRebuilds.length >= CONTEXT_REBUILDS) {
+      // Too many in a short time: try again when the oldest one is out of the window.
+      clearTimeout(this._contextTimer);
+      this._contextTimer = window.setTimeout(
+        () => this._checkContext(),
+        this._contextWindowMs - (now - this._contextRebuilds[0]) + 100,
+      );
+      return;
+    }
+    this._contextRebuilds.push(now);
+    this._rebuildAfterContextLoss();
+  }
+
+  // rerender() with the camera and the levels where they were.
+  private _rebuildAfterContextLoss(): void {
+    console.warn('floor3d-card: the WebGL context was lost and has not come back: building the card again');
+    const { camera_position: position, camera_target: target } = this._cameraView();
+    this._keptView = {
+      position: [position.x, position.y, position.z],
+      target: [target.x, target.y, target.z],
+      levels: (this._displaylevels || []).slice(),
+    };
+    this.rerender();
+  }
+
+  // The view of _keptView, once the model is back.
+  private _restoreKeptView(): void {
+    const kept = this._keptView;
+    this._keptView = undefined;
+    if (!kept) return;
+    this._camera.position.set(kept.position[0], kept.position[1], kept.position[2]);
+    this._controls.target.set(kept.target[0], kept.target[1], kept.target[2]);
+    this._controls.update();
+    this._updateNearPlane();
+    this._applyLevels((i) => kept.levels[i] ?? true);
   }
 
   // Dashboard in edit mode: passed by Home Assistant (2024+), otherwise read from the page.
@@ -623,6 +713,7 @@ export class Floor3dCard extends LitElement {
     el.removeEventListener('keydown', this._performActionListener);
     el.removeEventListener('dblclick', this._performActionListener);
     this._cancelTap();
+    this._clearPendingTap();
   }
 
   // Touch and mouse alike: a press that neither moves nor lasts is a tap, one held still is a long
@@ -653,9 +744,79 @@ export class Floor3dCard extends LitElement {
       if (!tap.long && hit) this._toEditor({ picked: hit.object.name, ...this._pickedPoint(hit) });
       return;
     }
-    if (!tap.long && performance.now() - tap.t < 500 && (this._config.click == 'yes' || this._selectionModeEnabled)) {
-      this._firEvent(this._getintersect(tap.x, tap.y));
+    if (tap.long || performance.now() - tap.t >= 500) return;
+    const intersects = this._getintersect(tap.x, tap.y);
+    const entity = this._entityAt(intersects);
+    // With click: yes, an object with a tap_action or a double_tap_action runs its own taps.
+    if (entity && this._hasOwnTap(entity)) this._ownTap(entity, intersects);
+    else if (this._config.click == 'yes' || this._selectionModeEnabled) this._firEvent(intersects);
+  }
+
+  // The entity of the first object under the tap, unless the editor is selecting objects.
+  private _entityAt(intersects: THREE.Intersection[]): EntityConfig | undefined {
+    if (this._selectionModeEnabled || intersects.length == 0 || intersects[0].object.name == '') return undefined;
+    const i = this._entityIndexForObject(intersects[0].object.name);
+    return i < 0 ? undefined : this._config.entities[i];
+  }
+
+  // The action of Home Assistant an entity has for a tap ('tap'), a long press ('hold') or a double tap
+  // ('double_tap'): undefined when it has none, and then the card does what it always did.
+  private _haAction(entity: EntityConfig, which: 'tap' | 'hold' | 'double_tap'): ActionConfig | undefined {
+    const config: any = entity[(which + '_action') as 'tap_action'];
+    return config && typeof config === 'object' && typeof config.action === 'string' ? config : undefined;
+  }
+
+  // Only with click: yes, like the other taps on the model; with click off the card does what 2.14 did.
+  private _hasOwnTap(entity: EntityConfig): boolean {
+    if (this._config.click != 'yes') return false;
+    return !!(this._haAction(entity, 'tap') || this._haAction(entity, 'double_tap'));
+  }
+
+  // Home Assistant runs it (confirmation, navigation, a service with its data and target...), as it
+  // does for its own cards. "none" does nothing.
+  private _runHaAction(entity: EntityConfig, which: 'tap' | 'hold' | 'double_tap'): void {
+    if (this._haAction(entity, which)?.action === 'none') return;
+    const config: any = { entity: entity.entity };
+    (['tap', 'hold', 'double_tap'] as const).forEach((kind) => {
+      const action = this._haAction(entity, kind);
+      if (action) config[kind + '_action'] = action;
+    });
+    fireEvent(this, 'hass-action', { config, action: which });
+  }
+
+  // A tap on an object that has a tap_action or a double_tap_action. With a double_tap_action the tap
+  // waits DOUBLE_TAP_MS for a second one on the same object; without, it answers at once.
+  private _ownTap(entity: EntityConfig, intersects: THREE.Intersection[]): void {
+    const single = (): void => {
+      this._pendingTap = undefined;
+      if (this._haAction(entity, 'tap')) this._runHaAction(entity, 'tap');
+      else if (this._config.click == 'yes') this._firEvent(intersects); // no tap_action: action, as before
+    };
+    if (!this._haAction(entity, 'double_tap')) {
+      this._flushPendingTap();
+      single();
+      return;
     }
+    if (this._pendingTap && this._pendingTap.entity === entity) {
+      this._clearPendingTap();
+      this._runHaAction(entity, 'double_tap');
+      return;
+    }
+    this._flushPendingTap(); // the first tap of another object doesn't wait any longer
+    this._pendingTap = { entity, timer: setTimeout(single, DOUBLE_TAP_MS), run: single };
+  }
+
+  private _clearPendingTap(): void {
+    if (this._pendingTap) clearTimeout(this._pendingTap.timer);
+    this._pendingTap = undefined;
+  }
+
+  // Runs now the tap that was waiting for a second one.
+  private _flushPendingTap(): void {
+    const pending = this._pendingTap;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.run();
   }
 
   private _onLongPress(): void {
@@ -713,6 +874,10 @@ export class Floor3dCard extends LitElement {
     const i = this._entityIndexForObject(intersects[0].object.name);
     if (i < 0) return;
     const entity = this._config.entities[i];
+    if (this._haAction(entity, 'hold')) {
+      this._runHaAction(entity, 'hold');
+      return;
+    }
     const action = entity.long_press_action || (this._config.click == 'yes' ? 'more-info' : undefined);
     switch (action) {
       case 'more-info':
@@ -784,9 +949,13 @@ export class Floor3dCard extends LitElement {
                   entity_id: entity.entity,
                 });
               } else if (entity.type3d == 'gesture') {
-                this._hass.callService(entity.gesture.domain, entity.gesture.service, {
-                  entity_id: entity.entity,
-                });
+                const { domain, service, data, target } = entity.gesture;
+                const serviceData = { entity_id: entity.entity, ...(isObject(data) ? data : {}) };
+                if (isObject(target) && Object.keys(target).length) {
+                  this._hass.callService(domain, service, serviceData, target);
+                } else {
+                  this._hass.callService(domain, service, serviceData);
+                }
               } else if (details) {
                 // A camera shows its picture; a thermostat its temperature, to change it.
                 fireEvent(this, 'hass-more-info', { entityId: entity.entity });
@@ -830,6 +999,9 @@ export class Floor3dCard extends LitElement {
   private _performAction(e: any): void {
     if (this._pickMode) return;
     const intersects = e && e.clientX !== undefined ? this._getintersect(e.clientX, e.clientY) : [];
+    // An object with its own taps (tap_action, double_tap_action) runs those, not the action of its type.
+    const entity = this._entityAt(intersects);
+    if (entity && this._hasOwnTap(entity)) return;
     this._defaultaction(intersects);
   }
 
@@ -1271,6 +1443,7 @@ export class Floor3dCard extends LitElement {
     this._renderer.domElement.style.height = '100%';
     this._renderer.domElement.style.display = 'block';
     this._renderer.domElement.addEventListener('webglcontextrestored', this._contextRestoredListener);
+    this._renderer.domElement.addEventListener('webglcontextlost', this._contextLostListener);
 
     // transparent: the card shows through; sky: a gradient behind the canvas that follows the sun.
     if (this._config.backgroundColor == 'transparent' || this._config.backgroundColor == 'sky') {
@@ -1330,26 +1503,32 @@ export class Floor3dCard extends LitElement {
       if (this._config.mtlfile && this._config.mtlfile != '') {
         const mtlLoader: MTLLoader = new MTLLoader();
         mtlLoader.setPath(path);
+        const onError = this._loadError(path + this._config.mtlfile);
         mtlLoader.load(
           this._config.mtlfile,
-          this._onLoaded3DMaterials.bind(this),
-          this._onLoadMaterialProgress.bind(this),
-          this._loadError(path + this._config.mtlfile),
+          (materials) => scene === this._scene && this._onLoaded3DMaterials(materials, scene),
+          (progress) => scene === this._scene && this._onLoadMaterialProgress(progress),
+          (error) => scene === this._scene && onError(error),
         );
       } else {
-        this._loadOBJ(path);
+        this._loadOBJ(path, scene);
       }
     } else {
       //glb format
-      this._loadGLB(path);
+      this._loadGLB(path, scene);
     }
   }
 
   // A .glb model, also one compressed with Draco or meshopt (glb.ts). The file is read first, and the
-  // decoder it needs is loaded only then.
-  private _loadGLB(path: string): void {
+  // decoder it needs is loaded only then. A load whose scene is no longer the card's (the card was set
+  // up again meanwhile, see rerender) ends without touching the new one: it would add its model to it
+  // a second time.
+  private _loadGLB(path: string, scene: THREE.Scene): void {
     const file = path + this._config.objfile;
-    const onError = this._loadError(file);
+    const failed = this._loadError(file);
+    const onError = (error: any): void => {
+      if (scene === this._scene) failed(error);
+    };
     const fileLoader = new THREE.FileLoader();
     fileLoader.setResponseType('arraybuffer');
     fileLoader.load(
@@ -1357,26 +1536,32 @@ export class Floor3dCard extends LitElement {
       async (data) => {
         try {
           await this._showPreparing();
-          this._onLoadedGLTF3DModel(await parseGLB(data as ArrayBuffer, path, this._config.draco_decoder_path));
+          if (scene !== this._scene) return;
+          const gltf = await parseGLB(data as ArrayBuffer, path, this._config.draco_decoder_path);
+          if (scene === this._scene) this._onLoadedGLTF3DModel(gltf);
         } catch (error) {
           onError(error);
         }
       },
-      this._onloadedGLTF3DProgress.bind(this),
+      (progress) => scene === this._scene && this._onloadedGLTF3DProgress(progress),
       onError,
     );
   }
 
   // An .obj model: read as text, then parsed once the loading screen says so (parsing a big OBJ takes
   // a while, and the screen used to stay at 100% meanwhile).
-  private _loadOBJ(path: string, materials?: MTLLoader.MaterialCreator): void {
+  private _loadOBJ(path: string, scene: THREE.Scene, materials?: MTLLoader.MaterialCreator): void {
     const file = path + this._config.objfile;
-    const onError = this._loadError(file);
+    const failed = this._loadError(file);
+    const onError = (error: any): void => {
+      if (scene === this._scene) failed(error);
+    };
     new THREE.FileLoader().load(
       file,
       async (text) => {
         try {
           await this._showPreparing();
+          if (scene !== this._scene) return;
           const objLoader = new OBJLoader();
           if (materials) objLoader.setMaterials(materials);
           this._onLoaded3DModel(objLoader.parse(text as string));
@@ -1384,7 +1569,7 @@ export class Floor3dCard extends LitElement {
           onError(error);
         }
       },
-      this._onLoadObjectProgress.bind(this),
+      (progress) => scene === this._scene && this._onLoadObjectProgress(progress),
       onError,
     );
   }
@@ -1583,6 +1768,7 @@ export class Floor3dCard extends LitElement {
       this._urlView = undefined; // a new model: the view of the page applies again
       this._applyUrlView(false);
       this._restoreCamera();
+      this._restoreKeptView();
       this._rememberCamera();
       this._boxes.subscribeWeather();
       this._renderBoxes(true);
@@ -2196,7 +2382,7 @@ export class Floor3dCard extends LitElement {
     this._camera.updateProjectionMatrix();
   }
 
-  private _onLoaded3DMaterials(materials: MTLLoader.MaterialCreator): void {
+  private _onLoaded3DMaterials(materials: MTLLoader.MaterialCreator, scene: THREE.Scene): void {
     // Materials Loaded Event: last root material passed to the function
     materials.preload();
     let path = this._config.path;
@@ -2204,7 +2390,7 @@ export class Floor3dCard extends LitElement {
     if (lastChar != '/') {
       path = path + '/';
     }
-    this._loadOBJ(path, materials);
+    this._loadOBJ(path, scene, materials);
   }
 
   // What the card does with the entities of each type3d: setup when the model is loaded, show once
@@ -3327,6 +3513,11 @@ export class Floor3dCard extends LitElement {
 
   private _animationLoop(time?: number) {
     const now = time !== undefined ? time : performance.now();
+    // max_fps: a frame that comes too soon is left out, and the time is counted from the last one
+    // that was drawn, so what moves keeps its speed. A few ms of slack: the screen's frames come
+    // every 16.7 ms, a little early or late, and one at 33.2 ms must count for 30 fps.
+    if (this._frameMs && this._lastFrameTime != null && now - this._lastFrameTime < this._frameMs - FRAME_SLACK_MS)
+      return;
     // Seconds since the previous frame, capped so that a pause does not make things jump.
     const clockDelta = this._lastFrameTime != null ? Math.min((now - this._lastFrameTime) / 1000, 0.1) : 1 / 60;
     this._lastFrameTime = now;

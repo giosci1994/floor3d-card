@@ -106,6 +106,7 @@ export interface Floor3dCardConfig {
   max_pixel_ratio: number | string;
   quality: string; // high (the default), low, or auto: low on a weak device (see quality.ts)
   max_shadows: number | string; // lamps casting a shadow at once
+  max_fps: number | string; // most frames per second while something moves (30 with quality low)
   kiosk: string; // yes: no header, menus or buttons (see kiosk.ts)
   kiosk_tour: number | string; // seconds of each view of the tour; 0 or missing: no tour
   kiosk_idle: number | string; // seconds after a touch before the tour goes on (60)
@@ -137,6 +138,14 @@ export interface Floor3dCardConfig {
   illuminance_max: number | string;
 }
 
+// An action as Home Assistant's own cards write it (more-info, toggle, navigate, url, perform-action
+// or call-service with data and target, assist, none, with confirmation and the rest): the card hands
+// it to Home Assistant, which runs it (the hass-action event).
+export interface ActionConfig {
+  action: string;
+  [key: string]: any;
+}
+
 // An entity of the card (entities): what it does to its objects in the model (type3d), with the
 // options of its type in a block of the same name (light, door, cover...).
 export interface EntityConfig {
@@ -146,6 +155,12 @@ export interface EntityConfig {
   entity_template?: string; // [[[ ]]]: the state the card uses, from the state of the entity
   action?: string; // a tap on its objects: more-info, overlay or default
   long_press_action?: string;
+  // The actions of Home Assistant on a tap, a long press and a double tap of its objects. A tap_action
+  // (a hold_action) takes the place of action (long_press_action); a double_tap_action makes a tap
+  // wait a moment to be told from the first of two.
+  tap_action?: ActionConfig;
+  hold_action?: ActionConfig;
+  double_tap_action?: ActionConfig;
   light?: any;
   colorcondition?: ColorCondition[] | { [key: string]: ColorCondition }; // type3d: color and room, a colour for each state
   color?: any; // type3d: color: light (the colour of the light while it is on) and glow
@@ -157,7 +172,7 @@ export interface EntityConfig {
   info?: any;
   room?: any;
   rotate?: any;
-  gesture?: any;
+  gesture?: any; // domain and service, and data and target of the service if wanted
   alarm?: any;
   climate?: any;
   shower?: any;

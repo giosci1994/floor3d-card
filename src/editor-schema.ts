@@ -17,6 +17,8 @@ const choice = (name: string, values: string[], key = 'options.' + name): Schema
   options_key: key,
   selector: { select: { mode: 'dropdown', options: values.map((value) => ({ value, label: value })) } },
 });
+// An action as Home Assistant's own cards have it (the official selector of its editor).
+const action = (name: string): Schema => ({ name, selector: { ui_action: {} } });
 const entity = (name: string, domain?: string | string[], multiple = false): Schema => ({
   name,
   selector: { entity: { ...(domain ? { filter: { domain } } : {}), ...(multiple ? { multiple: true } : {}) } },
@@ -304,7 +306,7 @@ export const SECTIONS: Section[] = [
         // quality.ts: low for a weak tablet, auto when the device looks weak.
         row(choice('quality', ['high', 'low', 'auto']), num('max_shadows', { min: 0, step: 1 })),
         row(num('max_pixel_ratio', { min: 0.5, max: 4 }), bool('log_depth')),
-        bool('reversed_depth'),
+        row(num('max_fps', { min: 1, max: 240, step: 1 }), bool('reversed_depth')),
         text('draco_decoder_path'),
       ],
     ],
@@ -345,6 +347,9 @@ export const entitySchema = (): Schema[] => [
 ];
 export const entityActionsSchema = (): Schema[] => [
   row(choice('action', ACTIONS), choice('long_press_action', ACTIONS, 'options.action')),
+  action('tap_action'),
+  action('hold_action'),
+  action('double_tap_action'),
   text('entity_template'),
 ];
 
@@ -547,6 +552,18 @@ export const typeSchema = (
     case 'gesture':
       return [
         [{ name: 'gesture', type: 'grid', column_min_width: '140px', schema: [text('domain'), text('service')] }],
+        // What the service gets besides the entity, and what it acts on besides it.
+        [
+          {
+            name: 'gesture',
+            type: 'grid',
+            column_min_width: '300px',
+            schema: [
+              { name: 'data', selector: { object: {} } },
+              { name: 'target', selector: { target: {} } },
+            ],
+          },
+        ],
       ];
     case 'image':
       return [

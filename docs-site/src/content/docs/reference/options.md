@@ -164,6 +164,7 @@ See [Room colours and maps](/floor3d-card/features/rooms/) and [Alarms](/floor3d
 | `quality` | `high` | `low`: lighter, for a weak tablet; `auto`: low on a weak device. See [Wall tablets](/floor3d-card/features/wall-tablets/#quality). |
 | `max_shadows` | as many as the GPU takes | Lamps casting a shadow at once, the sun aside. |
 | `max_pixel_ratio` | `2`, `1` with quality low | The highest resolution, in pixels per CSS pixel. |
+| `max_fps` | the screen's, `30` with quality low | The most frames per second while something moves. See [Wall tablets](/floor3d-card/features/wall-tablets/#frames-per-second). |
 | `log_depth` | `no` | The logarithmic depth buffer (expensive on phones). |
 | `reversed_depth` | `yes` | The reversed depth buffer, where the browser has it. |
 | `draco_decoder_path` | the one of the card | Another folder with the Draco decoder. |

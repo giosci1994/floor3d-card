@@ -4240,3 +4240,489 @@ test(
     await page.close();
   },
 );
+
+test(
+  'a lost WebGL context: the card draws again when it comes back, and is built again when it does not',
+  { timeout: TIMEOUT },
+  async () => {
+    const lose = (page, restore) =>
+      page.evaluate((restore) => {
+        const ext = window.__card._renderer.getContext().getExtension('WEBGL_lose_context');
+        ext.loseContext();
+        if (restore) setTimeout(() => ext.restoreContext(), 50);
+      }, restore);
+    const rebuilt = (page, message) =>
+      until(
+        page,
+        () => window.__card._modelready && window.__card._renderer !== window.__old && window.__card._renderer,
+        null,
+        message,
+        60000,
+      );
+
+    // The context comes back by itself: the same renderer draws again, nothing is built again.
+    let { page, errors } = await open(house({ entities: lamps(4) }));
+    await page.evaluate(() => (window.__old = window.__card._renderer));
+    await lose(page, true);
+    await until(page, () => !window.__card._renderer.getContext().isContextLost(), null, 'the context comes back');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn again');
+    assert.equal(await page.evaluate(() => window.__card._renderer === window.__old), true, 'the same renderer');
+    assert.equal(await page.evaluate(() => window.__card._contextLost), false);
+    assert.deepEqual(errors, []);
+
+    // It doesn't come back: after a few seconds the card is built again, with the camera and the
+    // levels where they were, and the model is drawn.
+    await page.evaluate(() => {
+      const card = window.__card;
+      card._contextWaitMs = 500;
+      card._camera.position.set(300, 700, 500);
+      card._controls.target.set(10, 20, 30);
+      card._controls.update();
+      window.__before = [...card._camera.position.toArray(), ...card._controls.target.toArray()];
+    });
+    await lose(page, false);
+    await rebuilt(page, 'the card is built again');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn after the rebuild');
+    const after = await page.evaluate(() => [
+      ...window.__card._camera.position.toArray(),
+      ...window.__card._controls.target.toArray(),
+    ]);
+    const before = await page.evaluate(() => window.__before);
+    after.forEach((n, k) => assert.ok(Math.abs(n - before[k]) < 1, 'the camera stays: ' + after + ' / ' + before));
+    assert.equal(await page.evaluate(() => window.__card._renderer.getContext().isContextLost()), false);
+    assert.deepEqual(errors, []);
+
+    // The card shown again (the page in the foreground, a card back in view) with the context lost: no
+    // waiting for the end of the time.
+    await page.evaluate(() => {
+      window.__card._contextWaitMs = 600000;
+      window.__old = window.__card._renderer;
+    });
+    await lose(page, false);
+    await until(page, () => window.__card._contextLost, null, 'the loss is seen');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__card._renderer === window.__old), true, 'still waiting');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await rebuilt(page, 'the card is built again when the page is shown');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn');
+
+    // A device that loses it all the time: at most 3 rebuilds in a minute, then it stops.
+    await page.evaluate(() => {
+      window.__card._contextWaitMs = 0;
+      window.__card._contextWindowMs = 600000; // a slow computer can't make the first one go out of the window
+    });
+    await page.evaluate(() => (window.__old = window.__card._renderer));
+    await lose(page, false);
+    await rebuilt(page, 'the third rebuild');
+    assert.equal(await page.evaluate(() => window.__card._contextRebuilds.length), 3);
+    await page.evaluate(() => (window.__old = window.__card._renderer));
+    await lose(page, false);
+    await page.waitForTimeout(1500);
+    assert.equal(await page.evaluate(() => window.__card._renderer === window.__old), true, 'no fourth rebuild');
+    assert.equal(await page.evaluate(() => window.__card._contextRebuilds.length), 3);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'max_fps: the loop draws at most that many frames per second and what moves keeps its speed; quality: low is 30',
+  { timeout: TIMEOUT },
+  async () => {
+    const fan = {
+      entity: 'light.lamp_1',
+      type3d: 'rotate',
+      object_id: 'table',
+      rotate: { axis: 'y', round_per_second: 0.25, ramp: 0 },
+    };
+    // Frames drawn per second and the turn of the fan per second (up to the last frame of the loop), over
+    // a second. A page is slow in its first seconds (a frame of more than 0.1 s counts for 0.1 s, see
+    // _animationLoop, and the fan turns slower than it should): it measures again until the fan turns at
+    // its speed, or the time is up.
+    const measure = (page, speed) =>
+      page.evaluate(async (speed) => {
+        const card = window.__card;
+        const table = card._scene.getObjectByName('table');
+        const frames = () => card._renderer.info.render.frame;
+        let result;
+        for (const start = performance.now(); performance.now() - start < 30000;) {
+          const t0 = performance.now();
+          const f0 = frames();
+          const a0 = table.rotation.y;
+          const l0 = card._lastFrameTime; // the angle is the one of the last frame the loop took
+          await new Promise((r) => setTimeout(r, 1000));
+          const seconds = (performance.now() - t0) / 1000;
+          result = {
+            fps: (frames() - f0) / seconds,
+            turn: (table.rotation.y - a0) / ((card._lastFrameTime - l0) / 1000),
+            ms: card._frameMs,
+          };
+          if (Math.abs(result.turn - speed) < speed * 0.05) break;
+        }
+        return result;
+      }, speed);
+    const speed = 2 * Math.PI * 0.25; // radians per second
+    const run = async (extra) => {
+      const { page, errors } = await open(house({ shadow: 'no', sun: 'no', entities: [fan], ...extra }));
+      await until(page, () => window.__card._to_animate, null, 'the fan turns');
+      const result = await measure(page, speed);
+      assert.deepEqual(errors, []);
+      await page.close();
+      return result;
+    };
+
+    const free = await run({});
+    assert.equal(free.ms, 0, 'no limit as before');
+    assert.ok(Math.abs(free.turn - speed) < speed * 0.08, 'the fan turns at its speed: ' + free.turn);
+
+    const limited = await run({ max_fps: 30 });
+    assert.ok(Math.abs(limited.ms - 1000 / 30) < 1e-6);
+    assert.ok(
+      limited.fps > Math.min(24, free.fps * 0.7) && limited.fps < 33,
+      'about 30 frames a second: ' + limited.fps,
+    );
+    assert.ok(Math.abs(limited.turn - speed) < speed * 0.08, 'the same speed with the limit: ' + limited.turn);
+    assert.ok(Math.abs(limited.turn - free.turn) < speed * 0.1, 'as without it');
+
+    const slow = await run({ max_fps: 10 });
+    assert.ok(slow.fps > 7 && slow.fps < 11, 'a lower limit: ' + slow.fps);
+    assert.ok(Math.abs(slow.turn - speed) < speed * 0.1, 'and the same speed: ' + slow.turn);
+
+    // quality: low is 30 when max_fps is not set, and max_fps wins over it.
+    const low = await run({ quality: 'low' });
+    assert.ok(Math.abs(low.ms - 1000 / 30) < 1e-6, 'quality low: 30');
+    assert.ok(low.fps > 24 && low.fps < 33, 'quality low draws about 30 frames a second: ' + low.fps);
+    assert.ok(Math.abs((await run({ quality: 'low', max_fps: 15 })).ms - 1000 / 15) < 1e-6, 'max_fps wins');
+    assert.equal((await run({ quality: 'low', max_fps: 120 })).ms, 1000 / 120, 'also above the profile');
+  },
+);
+
+test(
+  'tap_action, hold_action and double_tap_action go to Home Assistant as hass-action; action, long_press_action and gesture do what they did',
+  { timeout: TIMEOUT },
+  async () => {
+    const tapAction = { action: 'toggle' };
+    const holdAction = { action: 'navigate', navigation_path: '/lovelace/kitchen' };
+    const doubleAction = {
+      action: 'perform-action',
+      perform_action: 'light.turn_on',
+      data: { brightness: 100 },
+      target: { entity_id: 'light.lamp_1' },
+    };
+    const entities = [
+      // The three of Home Assistant on the table.
+      {
+        entity: 'sensor.t_living',
+        type3d: 'color',
+        object_id: 'table',
+        tap_action: tapAction,
+        hold_action: holdAction,
+        double_tap_action: doubleAction,
+      },
+      // Only a tap_action: it answers at once.
+      { entity: 'light.lamp_2', type3d: 'color', object_id: 'bed', tap_action: { action: 'url', url_path: '/x' } },
+      // Only a hold_action: a tap is still the action of the card.
+      {
+        entity: 'light.lamp_3',
+        type3d: 'color',
+        object_id: 'wardrobe',
+        action: 'more-info',
+        hold_action: { action: 'more-info' },
+      },
+      // What there was: action and long_press_action.
+      {
+        entity: 'sensor.t_living',
+        type3d: 'color',
+        object_id: 'sofa',
+        action: 'more-info',
+        long_press_action: 'more-info',
+      },
+      // A gesture as before, and one with data and target.
+      {
+        entity: 'script.night',
+        type3d: 'gesture',
+        object_id: 'floor_living',
+        gesture: { domain: 'script', service: 'turn_on' },
+      },
+      {
+        entity: 'script.day',
+        type3d: 'gesture',
+        object_id: 'floor_bed',
+        gesture: {
+          domain: 'script',
+          service: 'turn_on',
+          data: { variables: { mode: 'day' } },
+          target: { area_id: 'kitchen' },
+        },
+      },
+      // none: nothing happens, not even the action of the card.
+      {
+        entity: 'light.lamp_5',
+        type3d: 'color',
+        object_id: 'ground',
+        action: 'more-info',
+        tap_action: { action: 'none' },
+      },
+    ];
+    const spots = {
+      table: [510, 80, 650],
+      bed: [950, 55, 550],
+      wardrobe: [1050, 220, 880],
+      sofa: [370, 50, 800],
+      floor_living: [640, 6, 520],
+      floor_bed: [760, 6, 500],
+      ground: [100, 2, 100],
+    };
+    // A page with the events Home Assistant would get, and what each pointerup found already done.
+    const watch = async (extra) => {
+      const { page, errors } = await open(house({ entities, ...extra }));
+      await page.evaluate(() => {
+        const card = window.__card;
+        window.__acts = [];
+        window.__info = [];
+        window.__up = [];
+        card.addEventListener('hass-action', (e) => window.__acts.push(JSON.parse(JSON.stringify(e.detail))));
+        card.addEventListener('hass-more-info', (e) => window.__info.push(e.detail.entityId));
+        // After the card has handled it: the actions it had run by then.
+        card._content.addEventListener('pointerup', () => window.__up.push(window.__acts.length));
+      });
+      return { page, errors };
+    };
+    const at = async (page, name) => {
+      const [x, y] = await projected(page, spots[name]);
+      const hit = await page.evaluate(([x, y]) => window.__card._getintersect(x, y)[0]?.object.name, [x, y]);
+      assert.equal(hit, name, 'the tap lands on ' + name);
+      return [x, y];
+    };
+    const seen = (page) => page.evaluate(() => ({ acts: window.__acts, info: window.__info, calls: window.__calls }));
+    const reset = (page) =>
+      page.evaluate(() => {
+        window.__acts.length = window.__info.length = window.__up.length = window.__calls.length = 0;
+      });
+    const hold = async (page, [x, y]) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.waitForTimeout(700);
+      await page.mouse.up();
+    };
+
+    let { page, errors } = await watch({ click: 'yes' });
+    const config = (...kinds) => ({
+      entity: 'sensor.t_living',
+      ...Object.fromEntries(kinds.map(([k, v]) => [k, v])),
+    });
+    const full = config(['tap_action', tapAction], ['hold_action', holdAction], ['double_tap_action', doubleAction]);
+
+    // The table has a double_tap_action: a tap waits for a second one, then goes.
+    let spot = await at(page, 'table');
+    await page.mouse.click(...spot);
+    assert.deepEqual(await page.evaluate(() => window.__up), [0], 'the tap waits');
+    await until(page, () => window.__acts.length > 0, null, 'the tap goes');
+    assert.deepEqual((await seen(page)).acts, [{ config: full, action: 'tap' }]);
+    await reset(page);
+    // Two taps: the double tap, and not the tap.
+    await page.mouse.click(...spot);
+    await page.mouse.click(...spot);
+    await until(page, () => window.__acts.length > 0, null, 'the double tap goes');
+    await page.waitForTimeout(400);
+    assert.deepEqual((await seen(page)).acts, [{ config: full, action: 'double_tap' }], 'only the double tap');
+    await reset(page);
+    // A long press: the hold, and no tap after it.
+    await hold(page, spot);
+    await page.waitForTimeout(400);
+    assert.deepEqual((await seen(page)).acts, [{ config: full, action: 'hold' }]);
+    assert.deepEqual((await seen(page)).info, []);
+    await reset(page);
+
+    // The bed has only a tap_action: at once, and its config alone.
+    spot = await at(page, 'bed');
+    await page.mouse.click(...spot);
+    assert.deepEqual(await page.evaluate(() => window.__up), [1], 'a tap without a double tap goes at once');
+    assert.deepEqual((await seen(page)).acts, [
+      { config: { entity: 'light.lamp_2', tap_action: { action: 'url', url_path: '/x' } }, action: 'tap' },
+    ]);
+    await reset(page);
+
+    // The wardrobe: the tap is the action of the card, the long press is the hold_action.
+    spot = await at(page, 'wardrobe');
+    await page.mouse.click(...spot);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_3'], calls: [] });
+    await reset(page);
+    await hold(page, spot);
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_3', hold_action: { action: 'more-info' } }, action: 'hold' }],
+      info: [],
+      calls: [],
+    });
+    await reset(page);
+
+    // The sofa, as in 2.14.0: more-info for a tap and for a long press, nothing for Home Assistant.
+    spot = await at(page, 'sofa');
+    await page.mouse.click(...spot);
+    await hold(page, spot);
+    assert.deepEqual(await seen(page), { acts: [], info: ['sensor.t_living', 'sensor.t_living'], calls: [] });
+    await reset(page);
+
+    // Gestures: the service with the entity alone, as before; with data and target.
+    await page.mouse.click(...(await at(page, 'floor_living')));
+    assert.deepEqual((await seen(page)).calls, [['script', 'turn_on', { entity_id: 'script.night' }]]);
+    await reset(page);
+    await page.mouse.click(...(await at(page, 'floor_bed')));
+    assert.deepEqual((await seen(page)).calls, [
+      ['script', 'turn_on', { entity_id: 'script.day', variables: { mode: 'day' } }, { area_id: 'kitchen' }],
+    ]);
+    await reset(page);
+
+    // none: nothing, not even the action of the card.
+    await page.mouse.click(...(await at(page, 'ground')));
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [], info: [], calls: [] });
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Without click: the new taps wait for click: yes. An object with a tap_action does nothing on a tap,
+    // and a double click runs the action of its type, as in 2.14.0; the same for one without.
+    ({ page, errors } = await watch({
+      entities: [
+        { entity: 'light.lamp_6', type3d: 'light', object_id: 'floor_bed', tap_action: { action: 'toggle' } },
+        {
+          entity: 'script.night',
+          type3d: 'gesture',
+          object_id: 'floor_living',
+          gesture: { domain: 'script', service: 'turn_on' },
+        },
+      ],
+    }));
+    await page.mouse.click(...(await at(page, 'floor_bed')));
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [], info: [], calls: [] }, 'no tap_action without click');
+    await page.mouse.dblclick(...(await at(page, 'floor_bed')));
+    assert.deepEqual((await seen(page)).acts, [], 'no hass-action without click');
+    assert.deepEqual((await seen(page)).calls, [['light', 'toggle', { entity_id: 'light.lamp_6' }]]);
+    await reset(page);
+    spot = await at(page, 'floor_living');
+    await page.mouse.click(...spot);
+    assert.deepEqual((await seen(page)).calls, [], 'a tap does nothing without click');
+    await page.mouse.dblclick(...spot);
+    assert.deepEqual((await seen(page)).calls, [['script', 'turn_on', { entity_id: 'script.night' }]]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: the actions of an entity have the three selectors of Home Assistant, and a gesture its data and target',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', light: {}, action: 'more-info' },
+        {
+          entity: 'script.night',
+          type3d: 'gesture',
+          object_id: 'bed',
+          gesture: { domain: 'script', service: 'turn_on' },
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      const fields = async (index) => {
+        ed._view = { list: 'entities', index };
+        await ed.updateComplete;
+        const out = {};
+        const walk = (form, s) =>
+          s.forEach((x) =>
+            x.schema ? walk(form, x.schema) : (out[x.name] = [Object.keys(x.selector || {})[0], form.computeLabel(x)]),
+          );
+        [...ed.shadowRoot.querySelectorAll('ha-form')].forEach((form) => walk(form, form.schema));
+        return out;
+      };
+      const light = await fields(0);
+      const gesture = await fields(1);
+      // A tap_action chosen in the selector goes into the entity, as the YAML has it.
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const form = [...ed.shadowRoot.querySelectorAll('ha-form')].find((f) =>
+        JSON.stringify(f.schema).includes('tap_action'),
+      );
+      form.dispatchEvent(
+        new CustomEvent('value-changed', {
+          detail: {
+            value: { ...form.data, tap_action: { action: 'navigate', navigation_path: '/x' }, hold_action: '' },
+          },
+        }),
+      );
+      return { light, gesture, entity: ed._config.entities[0] };
+    });
+    for (const name of ['tap_action', 'hold_action', 'double_tap_action'])
+      assert.equal(seen.light[name][0], 'ui_action', name + ' is the selector of Home Assistant');
+    assert.equal(seen.light.tap_action[1], 'Tap action');
+    assert.equal(seen.light.action[1], 'Card action on tap', 'the card action keeps its field, with another name');
+    assert.equal(seen.gesture.data[0], 'object');
+    assert.equal(seen.gesture.target[0], 'target');
+    assert.deepEqual(seen.entity.tap_action, { action: 'navigate', navigation_path: '/x' });
+    assert.equal('hold_action' in seen.entity, false, 'an empty one is left out');
+    assert.equal(seen.entity.action, 'more-info', 'the others stay');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'rerender while the model is still loading: the old load is dropped, one model and one set of lights',
+  { timeout: TIMEOUT },
+  async () => {
+    for (const [files, reading] of [
+      [{ objfile: 'home.obj', mtlfile: 'home.mtl' }, '_loadOBJ'],
+      [{ objfile: 'home.glb', mtlfile: undefined }, '_loadGLB'],
+    ]) {
+      const { page, errors } = await open(house({ ...files, entities: lamps(3) }));
+      await page.evaluate((reading) => {
+        const card = window.__card;
+        window.__loads = 0;
+        const loaded = card._onLoaded3DModel.bind(card);
+        card._onLoaded3DModel = (...args) => {
+          window.__loads++;
+          return loaded(...args);
+        };
+        // The reload button of the editor twice: the second comes when the first model is being read.
+        const read = card[reading].bind(card);
+        let again = true;
+        card[reading] = (...args) => {
+          if (again) {
+            again = false;
+            card.rerender();
+          }
+          return read(...args);
+        };
+        card.rerender();
+      }, reading);
+      await until(page, () => window.__card._modelready, null, 'the model is back', 60000);
+      // What the old load would do comes at about the same time as the new one.
+      await page.waitForTimeout(1500);
+      const found = await page.evaluate(() => {
+        const card = window.__card;
+        let lights = 0;
+        card._scene.traverse((o) => o.isPointLight && lights++);
+        return {
+          loads: window.__loads,
+          tables: card._scene.getObjectsByProperty('name', 'table').length,
+          lights,
+          canvases: card._content.querySelectorAll('canvas').length,
+        };
+      });
+      assert.deepEqual(found, { loads: 1, tables: 1, lights: 3, canvases: 1 }, files.objfile);
+      assert.ok((await brightness(page)) > 0.03, 'the model is drawn');
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  },
+);

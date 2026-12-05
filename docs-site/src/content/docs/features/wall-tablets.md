@@ -34,7 +34,8 @@ The card draws the model as sharp as the screen allows and with all the shadows 
 
 - the canvas at 1 pixel per pixel of the screen, instead of up to 2 (`max_pixel_ratio` wins when set);
 - at most 4 lamps casting a shadow at once, plus the sun (`max_shadows` wins when set): the first 4 lamps in the order of the entities, or with `extralightmode: yes` 4 of the lamps that are on;
-- a smaller shadow map for the sun: a quarter of the memory, with softer edges.
+- a smaller shadow map for the sun: a quarter of the memory, with softer edges;
+- at most 30 frames a second while something moves (`max_fps` wins when set).
 
 `quality: auto` is low on a device that looks weak: 2 GB of memory or less (Chrome and the Android browsers tell it, Safari doesn't), 2 cores or fewer, or a touch screen with 4 cores or fewer. Elsewhere it is high, so the same dashboard is sharp on a computer and light on the tablet.
 
@@ -43,5 +44,10 @@ The card draws the model as sharp as the screen allows and with all the shadows 
 | `quality` | `high` | `low` or `auto`. |
 | `max_shadows` | as many as the GPU takes | Lamps casting a shadow at once, the sun aside. With any quality. |
 | `max_pixel_ratio` | `2`, `1` with quality low | The highest resolution, in pixels per CSS pixel. |
+| `max_fps` | as many as the screen shows, `30` with quality low | The most frames per second the card draws while something moves. See below. |
+
+### Frames per second
+
+The card draws only when something changes, and goes on drawing frame after frame only while something moves: a fan, a door, a tracker, an alarm that blinks, the camera flying to a view. A wall tablet with a fan or a robot always on the move draws 60 frames a second (120 on some screens) for it. `max_fps: 30` draws half of them: the card skips the frames that come too soon, and the movement keeps its speed (a fan turns as fast as without the limit, in fewer and larger steps). A change of state or a touch is drawn at once, without waiting. `quality: low` sets 30 when `max_fps` is not set; a `max_fps` of your own wins, lower or higher. A number above what the screen shows changes nothing, and so does `0`, which counts as not set.
 
 Other options that help a weak tablet: `shadow: no` (no shadows at all), `log_depth: no` (the default), and `extralightmode: yes`, so that only the lamps that are on cast a shadow.
