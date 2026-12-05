@@ -5,6 +5,9 @@
 
 export type Schema = any;
 
+// The states of the entity of a sleeping person the card takes for sleeping when sleep_states is missing.
+const SLEEP_STATES = ['on', 'sleeping', 'asleep'];
+
 const text = (name: string, options: any = {}): Schema => ({ name, selector: { text: options } });
 const num = (name: string, options: any = {}): Schema => ({
   name,
@@ -338,6 +341,9 @@ export const TYPES: [string, string][] = [
 
 const ACTIONS = ['more-info', 'overlay', 'default'];
 
+// The animation an entity gives to its objects (effect); none is the same as without it.
+export const EFFECTS = ['none', 'music', 'air'];
+
 // First fields of an entity (object_id is added by the editor, with the objects of the model).
 export const entitySchema = (): Schema[] => [
   entity('entity'),
@@ -346,6 +352,8 @@ export const entitySchema = (): Schema[] => [
     options_key: 'types',
     selector: { select: { mode: 'dropdown', options: TYPES.map(([value]) => ({ value, label: value })) } },
   },
+  // Notes or air from its objects while it plays, cools or heats (room-effects.ts).
+  choice('effect', EFFECTS),
 ];
 // An action of Home Assistant is set when it has its action (the card reads it the same way).
 const actionSet = (entity: any, key: string): boolean =>
@@ -731,6 +739,11 @@ export const roomSchema = (objects: string[]): Schema[] => [
   row(entity('temperature', 'sensor'), entity('illuminance', 'sensor')),
   entity('presence', ['binary_sensor', 'person', 'device_tracker'], true),
 ];
+// The animations of a room: notes while a media player plays, air while a climate cools or heats.
+export const roomEffectsSchema = (): Schema[] => [
+  entity('music', 'media_player'),
+  entity('air', ['climate', 'switch', 'input_boolean', 'binary_sensor']),
+];
 // The sensors of a room for the sensor maps: the ready ones, then those of the maps of the
 // configuration (custom: [{ key, name }]), labelled with their name.
 export const MAP_KEYS = ['humidity', 'co2', 'pm25', 'pm10', 'voc', 'hcho', 'radon', 'noise', 'power'];
@@ -795,6 +808,19 @@ export const markerPlaceSchema = (): Schema[] => [
 export const personSchema = (): Schema[] => [
   entity('entity', 'person'),
   { ...entity('room'), label_key: 'person_room', helper_key: 'person_room' },
+  // The Z letters over a person while this entity is in one of these states (room-effects.ts).
+  entity('sleep_entity'),
+  {
+    name: 'sleep_states',
+    selector: {
+      select: {
+        mode: 'dropdown',
+        custom_value: true,
+        multiple: true,
+        options: SLEEP_STATES.map((value) => ({ value, label: value })),
+      },
+    },
+  },
 ];
 export const zoomSchema = (): Schema[] => [row(text('zoom'), num('level', { step: 1 }))];
 export const zoomObjectSchema = (objects: string[]): Schema[] => [

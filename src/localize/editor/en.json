@@ -195,6 +195,11 @@
     "chips": "Entities",
     "chips_position": "Position",
     "person_room": "Room entity",
+    "music": "Music (media player)",
+    "air": "Air (climate)",
+    "effect": "Animation",
+    "sleep_entity": "Sleep entity",
+    "sleep_states": "Sleeping states",
     "weather_show": "Show the weather",
     "status_show": "Show what is on or open",
     "energy_show": "Show the energy",
@@ -320,6 +325,11 @@
     "alarm_panel": "Its state; a tap opens it to arm or disarm",
     "chips": "Any entity, with its icon and state; a tap opens it",
     "person_room": "Optional: an entity whose state is the room, such as the area of Bermuda or ESPresense",
+    "music": "Notes rise from the room while it is playing",
+    "air": "Cold (blue) or warm (orange) air while it cools or heats: a climate, or a switch that heats",
+    "effect": "Notes while a media player plays, or air while a climate cools or heats, from the objects of this entity",
+    "sleep_entity": "Z letters rise over this person while it is in one of the states below: a bed sensor, a night mode, the state of the phone. The card does not guess it",
+    "sleep_states": "Default on, sleeping, asleep",
     "box_show": "Off: hidden, its settings stay",
     "hideMapMenu": "The initial room map stays, without the menu and its legend",
     "status_show": "Lamps on, doors and windows open, locks open, heaters working: a tap shows them in the model",
@@ -498,6 +508,11 @@
       "high": "High",
       "low": "Low",
       "auto": "Automatic"
+    },
+    "effect": {
+      "none": "None",
+      "music": "Notes (media player)",
+      "air": "Air (climate)"
     }
   },
   "types": {
@@ -545,6 +560,7 @@
     "maps": "Sensor maps",
     "map_sensors": "Sensors of the maps",
     "alarms_climate": "Alarms and climate",
+    "room_effects": "Animations in the room",
     "slats": "Venetian blind",
     "weather": "Weather",
     "status": "What is on or open",

@@ -192,6 +192,11 @@
     "chips": "Entità",
     "chips_position": "Posizione",
     "person_room": "Entità della stanza",
+    "music": "Musica (media player)",
+    "air": "Aria (climatizzatore)",
+    "effect": "Animazione",
+    "sleep_entity": "Entità del sonno",
+    "sleep_states": "Stati di chi dorme",
     "weather_show": "Mostra il meteo",
     "status_show": "Mostra cosa è acceso o aperto",
     "energy_show": "Mostra l'energia",
@@ -317,6 +322,11 @@
     "alarm_panel": "Il suo stato; un tocco lo apre per inserirlo o disinserirlo",
     "chips": "Qualsiasi entità, con la sua icona e il suo stato; un tocco la apre",
     "person_room": "Facoltativa: un'entità il cui stato è la stanza, come l'area di Bermuda o ESPresense",
+    "music": "Note che salgono dalla stanza mentre suona",
+    "air": "Aria fredda (blu) o calda (arancio) mentre raffredda o scalda: un climate, o un interruttore che scalda",
+    "effect": "Note mentre un media player suona, o aria mentre un climate raffredda o scalda, dagli oggetti di questa entità",
+    "sleep_entity": "Delle Z salgono sopra questa persona mentre l'entità è in uno degli stati qui sotto: un sensore del letto, una modalità notte, lo stato del telefono. La card non lo indovina",
+    "sleep_states": "Predefiniti on, sleeping, asleep",
     "box_show": "Spento: nascosto, le impostazioni restano",
     "hideMapMenu": "Resta la mappa iniziale delle stanze, senza il menu e la sua legenda",
     "status_show": "Luci accese, porte e finestre aperte, serrature aperte, riscaldamento acceso: un tocco li mostra nel modello",
@@ -471,6 +481,11 @@
       "high": "Alta",
       "low": "Bassa",
       "auto": "Automatica"
+    },
+    "effect": {
+      "none": "Nessuna",
+      "music": "Note (media player)",
+      "air": "Aria (climate)"
     }
   },
   "types": {
@@ -518,6 +533,7 @@
     "maps": "Mappe dei sensori",
     "map_sensors": "Sensori per le mappe",
     "alarms_climate": "Allarmi e clima",
+    "room_effects": "Animazioni nella stanza",
     "slats": "Veneziana",
     "weather": "Meteo",
     "status": "Cosa è acceso o aperto",
