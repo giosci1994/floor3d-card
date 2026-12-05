@@ -5,6 +5,9 @@
 import * as THREE from 'three';
 import { EntityHandler, EntityHost, onNewState } from './entity-types';
 import { point } from './cameras';
+import { chooseColor } from './colorcondition';
+import { colorHex } from './lamps';
+import { colorAt } from './maps';
 import { fitText, textLayout } from './textmap';
 import type { EntityConfig } from './types';
 
@@ -240,8 +243,9 @@ export class Texts {
       }
     }
 
-    if (!this._canvas[i] || !toupdate) return false;
-    this._updateroom(entity, this._spritetext[i], this._unit_of_measurement[i], i);
+    if (!this._canvas[i]) return false;
+    if (toupdate) this._updateroom(entity, this._spritetext[i], this._unit_of_measurement[i], i);
+    // The colour follows the state also when the label doesn't change (no label_text, or the same text).
     this._updateroomcolor(entity, i);
     return true;
   }
@@ -580,19 +584,17 @@ export class Texts {
     const color: string = item.room.color ? item.room.color : '#ffffff';
 
     if (_room && _room instanceof THREE.Mesh) {
-      let i: any;
       let defaultcolor = true;
 
       const _object: any = _room;
 
-      for (i in item.colorcondition) {
-        if (this.host.states[index] == item.colorcondition[i].state) {
-          const colorcond: THREE.Color = new THREE.Color(item.colorcondition[i].color);
-          _object.material.color.set(colorcond);
-          _object.material.emissive.set(colorcond);
-          defaultcolor = false;
-          break;
-        }
+      // A state, then limits (above, below), then a gradient: see colorcondition.ts.
+      const choice = chooseColor(item.colorcondition, this.host.states[index], colorAt, colorHex);
+      if (choice) {
+        const colorcond: THREE.Color = new THREE.Color(choice.color);
+        _object.material.color.set(colorcond);
+        _object.material.emissive.set(colorcond);
+        defaultcolor = false;
       }
       if (defaultcolor) {
         _object.material.color.set(color);

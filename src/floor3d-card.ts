@@ -16,7 +16,8 @@ import { RoomMaps, RoomsHost, RoomView } from './rooms';
 import { EntityHandler, EntityHost, onNewState } from './entity-types';
 import { Trackers } from './trackers';
 import { Showers } from './showers';
-import { Lamps, lightColor, rgbToHex } from './lamps';
+import { Lamps, colorHex, lightColor, rgbToHex } from './lamps';
+import { chooseColor } from './colorcondition';
 import { Screens } from './screens';
 import { Openings, isOpen } from './openings';
 import { Rotating } from './rotating';
@@ -27,7 +28,7 @@ import { MarkerOverlay } from './marker-overlay';
 import { ObjectNames, ObjectNamesHost } from './object-names';
 import { Kiosk } from './kiosk';
 import { LOW_SUN_MAP, SUN_MAP, frameLimit, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
-import { CLIMATE_COLORS, activeAlarms, climateAction } from './maps';
+import { CLIMATE_COLORS, activeAlarms, climateAction, colorAt } from './maps';
 import { localize, pickLanguage } from './localize/localize';
 import { STATUS_COLORS, StatusKind } from './boxes';
 //import three.js libraries for 3D rendering
@@ -3435,20 +3436,18 @@ export class Floor3dCard extends LitElement {
         const cloned: any = this._clonedmaterial[index][j];
         let color: string | undefined;
         let emissive: { color: string; intensity: number } | undefined;
-        const conditions = item.colorcondition && typeof item.colorcondition === 'object' ? item.colorcondition : {};
-        for (const condition of Object.values(conditions) as any[]) {
-          if (condition && this._states[index] == condition.state) {
-            const colorarray = String(condition.color).split(',');
-            color =
-              colorarray.length == 3
-                ? rgbToHex(Number(colorarray[0]), Number(colorarray[1]), Number(colorarray[2]))
-                : condition.color;
-            // glow: the objects also shine in that colour, so that a dark object or one with a
-            // texture (a console that turns on) shows it.
-            const shine = this._num(condition.glow, NaN);
-            if (shine >= 0) emissive = { color, intensity: shine };
-            break;
-          }
+        // A state, then limits (above, below), then a gradient: see colorcondition.ts.
+        const choice = chooseColor(item.colorcondition, this._states[index], colorAt, colorHex);
+        if (choice) {
+          const colorarray = String(choice.color).split(',');
+          color =
+            colorarray.length == 3
+              ? rgbToHex(Number(colorarray[0]), Number(colorarray[1]), Number(colorarray[2]))
+              : choice.color;
+          // glow: the objects also shine in that colour, so that a dark object or one with a
+          // texture (a console that turns on) shows it.
+          const shine = this._num(choice.glow, NaN);
+          if (shine >= 0) emissive = { color, intensity: shine };
         }
         if (color === undefined && glow) {
           color = glow.color;

@@ -5169,3 +5169,180 @@ test(
     await page.close();
   },
 );
+
+test(
+  'color: a colorcondition with above, below and gradient colours the object by the number of its state, after the exact states',
+  { timeout: TIMEOUT },
+  async () => {
+    const colorcondition = [
+      { state: 'unavailable', color: '#888888' },
+      { state: '21', color: '#ffffff' },
+      { above: 30, color: '#ff0000', glow: 2 },
+      { below: 10, color: '0,0,255' },
+      {
+        gradient: [
+          { value: 30, color: '#ffff00' },
+          { value: 10, color: '#00ff00' },
+        ],
+      },
+    ];
+    const { page, errors } = await open(
+      house({ entities: [{ entity: 'sensor.t_living', type3d: 'color', object_id: 'sofa', colorcondition }] }),
+      states({ 'sensor.t_living': { state: '35', attributes: {} } }),
+    );
+    const sofa = () =>
+      page.evaluate(() => {
+        const card = window.__card;
+        const m = card._scene.getObjectByName('sofa').material;
+        return {
+          initial: m === card._initialmaterial[0][0],
+          color: '#' + m.color.getHexString(),
+          glow: m.emissive.getHex() === 0 ? 0 : Math.round(m.emissiveIntensity * 100) / 100,
+        };
+      });
+    const at = async (state) => {
+      await page.evaluate((state) => window.__setState('sensor.t_living', state), state);
+      return sofa();
+    };
+    assert.deepEqual(await sofa(), { initial: false, color: '#ff0000', glow: 2 }, 'above 30, with its glow');
+    assert.deepEqual(await at('5'), { initial: false, color: '#0000ff', glow: 0 }, 'below 10, written as r,g,b');
+    assert.equal((await at('21')).color, '#ffffff', 'an exact state before the gradient');
+    // A gradient, whose points are in any order, from green at 10 to yellow at 30: half way, 20, is both.
+    assert.equal((await at('20')).color, '#80ff00');
+    assert.equal((await at('12')).color, '#1aff00', 'near the green end');
+    assert.equal((await at('10')).color, '#00ff00', 'neither above 30 nor below 10: the first point');
+    assert.equal((await at('30')).color, '#ffff00', 'the last point');
+    assert.equal((await at('unavailable')).color, '#888888', 'a state that is not a number: only the exact ones');
+    // A state with no row for it: the colours of the model.
+    assert.equal((await at('unknown')).initial, true, 'unknown has no colour');
+    assert.equal((await at('31')).color, '#ff0000');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'room: a colorcondition with limits and a gradient colours the room by the number of its state',
+  { timeout: TIMEOUT },
+  async () => {
+    server.serve('/local/floor3d/rooms.obj', objFile().replace('\no floor_living\n', '\no floor_living_room\n'));
+    const { page, errors } = await open(
+      house({
+        objfile: 'rooms.obj',
+        entities: [
+          {
+            entity: 'sensor.t_living',
+            type3d: 'room',
+            object_id: 'floor_living_room',
+            room: { color: '#cccccc' },
+            colorcondition: [
+              { state: 'unavailable', color: '#888888' },
+              { above: 25, color: '#ff0000' },
+              {
+                gradient: [
+                  { value: 15, color: '#0000ff' },
+                  { value: 25, color: '#00ff00' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      states({ 'sensor.t_living': { state: '30', attributes: {} } }),
+    );
+    const room = () =>
+      page.evaluate(() => {
+        const m = window.__card._scene.getObjectByName('floor_living_room_room').material;
+        return ['#' + m.color.getHexString(), '#' + m.emissive.getHexString()];
+      });
+    const at = async (state) => {
+      await page.evaluate((state) => window.__setState('sensor.t_living', state), state);
+      return room();
+    };
+    assert.deepEqual(await room(), ['#ff0000', '#ff0000'], 'above 25');
+    assert.deepEqual(await at('20'), ['#008080', '#008080'], 'half way between blue and green');
+    assert.deepEqual(await at('5'), ['#0000ff', '#0000ff'], 'under the first point');
+    assert.deepEqual(await at('unavailable'), ['#888888', '#888888']);
+    assert.deepEqual(await at('unknown'), ['#cccccc', '#cccccc'], 'no row: the colour of the room');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: a colour by state has its limits, and a gradient row has its points',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      entities: [
+        {
+          entity: 'sensor.t_living',
+          type3d: 'color',
+          object_id: 'sofa',
+          colorcondition: [
+            { state: 'on', color: '#ff0000' },
+            { above: 25, color: '#ff0000' },
+            {
+              gradient: [
+                { value: 10, color: '#0000ff' },
+                { value: 30, color: '#ff0000' },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const rows = [...ed.shadowRoot.querySelectorAll('.row.condition')].map((row) => {
+        const out = {};
+        const form = row.querySelector('ha-form');
+        const walk = (s) =>
+          s.forEach((x) =>
+            x.schema
+              ? walk(x.schema)
+              : (out[x.name] = [Object.keys(x.selector || {})[0], form.computeLabel(x), x.selector]),
+          );
+        walk(form.schema);
+        return out;
+      });
+      const adds = [...ed.shadowRoot.querySelectorAll('ha-button.add')].map((b) => b.textContent.trim());
+      // The gradient row: its points are written in the YAML as the card reads them.
+      const form = ed.shadowRoot.querySelectorAll('.row.condition ha-form')[2];
+      const points = [
+        { value: 5, color: '#00ff00' },
+        { value: 15, color: '#ffff00' },
+      ];
+      form.dispatchEvent(new CustomEvent('value-changed', { detail: { value: { ...form.data, gradient: points } } }));
+      await ed.updateComplete;
+      // Add a gradient row.
+      [...ed.shadowRoot.querySelectorAll('ha-button.add')].at(-1).click();
+      return { rows, adds, conditions: JSON.parse(JSON.stringify(ed._config.entities[0].colorcondition)) };
+    });
+    assert.deepEqual(Object.keys(seen.rows[0]), ['state', 'above', 'below', 'color', 'glow']);
+    assert.equal(seen.rows[0].above[0], 'number');
+    assert.equal(seen.rows[0].above[1], 'Above');
+    assert.deepEqual(Object.keys(seen.rows[2]), ['gradient', 'glow']);
+    assert.equal(seen.rows[2].gradient[0], 'object');
+    assert.equal(seen.rows[2].gradient[1], 'Gradient');
+    assert.deepEqual(Object.keys(seen.rows[2].gradient[2].object.fields), ['value', 'color']);
+    assert.equal(seen.rows[2].gradient[2].object.fields.value.label, 'Value');
+    assert.deepEqual(seen.adds, ['Add colour', 'Add gradient']);
+    assert.deepEqual(seen.conditions[2].gradient, [
+      { value: 5, color: '#00ff00' },
+      { value: 15, color: '#ffff00' },
+    ]);
+    assert.deepEqual(seen.conditions[3], { gradient: [] }, 'a new gradient row, with no points yet');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

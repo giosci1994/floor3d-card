@@ -799,13 +799,39 @@ export const zoomSchema = (): Schema[] => [row(text('zoom'), num('level', { step
 export const zoomObjectSchema = (objects: string[]): Schema[] => [
   row(objectField('object_id', objects), num('distance', { min: 0, unit_of_measurement: 'cm' })),
 ];
-// A colour for a state; in the color type also its glow (a room has none).
+// A colour for a state, or for the numbers above and below limits (2.16.0); in the color type also its
+// glow (a room has none).
+const conditionGlow = (glow: boolean): Schema[] => [
+  ...(glow ? [{ ...num('glow', { min: 0, max: 5, step: 0.1 }), helper_key: 'condition_glow' }] : []),
+];
 export const colorConditionSchema = (glow = false): Schema[] => [
   row(
     text('state'),
+    { ...num('above'), helper_key: 'condition_limit' },
+    { ...num('below'), helper_key: 'condition_limit' },
     text('color'),
-    ...(glow ? [{ ...num('glow', { min: 0, max: 5, step: 0.1 }), helper_key: 'condition_glow' }] : []),
+    ...conditionGlow(glow),
   ),
+];
+// A gradient of colours for the numbers (2.16.0): the points are value and colour, the list selector of
+// Home Assistant (a box of YAML on a version without it). The labels of their fields: labels.gradient_*.
+export const colorGradientSchema = (glow = false): Schema[] => [
+  {
+    name: 'gradient',
+    helper_key: 'condition_gradient',
+    selector: {
+      object: {
+        multiple: true,
+        label_field: 'value',
+        description_field: 'color',
+        fields: {
+          value: { required: true, selector: { number: { mode: 'box', step: 'any' } } },
+          color: { required: true, selector: { text: {} } },
+        },
+      },
+    },
+  },
+  ...conditionGlow(glow),
 ];
 
 // A picture of image.overrides: while entity is in state, the screen shows picture.
@@ -829,6 +855,17 @@ export const helperFor =
 export const localizeSchema = (schemas: Schema[], lookup: (key: string) => string | undefined): Schema[] =>
   schemas.map((schema) => {
     if (schema.schema) return { ...schema, schema: localizeSchema(schema.schema, lookup) };
+    // The fields of the points of a list (the gradient): their labels are the texts labels.<name>_<field>.
+    const list = schema.selector && schema.selector.object;
+    if (list && list.fields) {
+      const fields = Object.fromEntries(
+        Object.entries(list.fields).map(([key, field]: [string, any]) => [
+          key,
+          { ...field, label: lookup('labels.' + schema.name + '_' + key) ?? key },
+        ]),
+      );
+      return { ...schema, selector: { object: { ...list, fields } } };
+    }
     const select = schema.selector && schema.selector.select;
     if (!schema.options_key || !select) return schema;
     const options = select.options.map((o: any) => ({
