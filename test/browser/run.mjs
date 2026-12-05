@@ -4983,3 +4983,59 @@ test(
     await page.close();
   },
 );
+
+test(
+  'a lost WebGL context: a light line says the card is restoring the 3D view, in the language of the card, until the model is back',
+  { timeout: TIMEOUT },
+  async () => {
+    const line = (page) =>
+      page.evaluate(() => {
+        const el = window.__card.shadowRoot.querySelector('.f3d-restoring');
+        return el ? el.textContent : null;
+      });
+    const lose = (page, restore) =>
+      page.evaluate((restore) => {
+        const ext = window.__card._renderer.getContext().getExtension('WEBGL_lose_context');
+        ext.loseContext();
+        if (restore) setTimeout(() => ext.restoreContext(), 300);
+      }, restore);
+
+    let { page, errors } = await open(house({ entities: lamps(2), language: 'it' }));
+    assert.equal(await line(page), null, 'no line while all is well');
+    // The context comes back by itself: the line is there meanwhile and goes when it is back.
+    await lose(page, true);
+    await until(page, () => !!window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line shows');
+    assert.equal(await line(page), 'Ripristino della vista 3D…');
+    await until(page, () => !window.__card._renderer.getContext().isContextLost(), null, 'the context comes back');
+    await until(page, () => !window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line goes');
+    assert.equal(await page.evaluate(() => window.__card._contextLost), false);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // It doesn't come back: the line stays through the wait and the rebuild, and goes when the model is back.
+    ({ page, errors } = await open(house({ entities: lamps(2), language: 'de' })));
+    await page.evaluate(() => {
+      window.__old = window.__card._renderer;
+      window.__card._contextWaitMs = 1500;
+    });
+    await lose(page, false);
+    await until(page, () => !!window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line shows');
+    assert.equal(await line(page), '3D-Ansicht wird wiederhergestellt…');
+    assert.equal(
+      await page.evaluate(() => window.__card._renderer === window.__old),
+      true,
+      'still waiting for the context',
+    );
+    await until(
+      page,
+      () => window.__card._modelready && window.__card._renderer !== window.__old,
+      null,
+      'the card is built again',
+      60000,
+    );
+    await until(page, () => !window.__card.shadowRoot.querySelector('.f3d-restoring'), null, 'the line goes');
+    assert.ok((await brightness(page)) > 0.03, 'the model is drawn again');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

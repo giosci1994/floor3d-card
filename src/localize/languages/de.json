@@ -35,6 +35,7 @@
     "loading_materials": "Materialien werden geladen",
     "loading_model": "Modell wird geladen",
     "preparing": "3D-Szene wird vorbereitet",
+    "restoring": "3D-Ansicht wird wiederhergestellt…",
     "load_error": "Das Modell konnte nicht geladen werden",
     "setup_error": "Fehler beim Vorbereiten des Modells, siehe Browserkonsole",
     "no_model": "3D-Modell wählen",

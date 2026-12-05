@@ -35,6 +35,7 @@
     "loading_materials": "Loading the materials",
     "loading_model": "Loading the model",
     "preparing": "Preparing the 3D scene",
+    "restoring": "Restoring the 3D view…",
     "load_error": "The model could not be loaded",
     "setup_error": "an error while setting up the model, see the browser console",
     "no_model": "Choose the 3D model",

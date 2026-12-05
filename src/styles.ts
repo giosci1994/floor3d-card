@@ -457,6 +457,25 @@ export const cardStyles = css`
     color: var(--secondary-text-color, #727272);
     font-size: 14px;
   }
+  /* While the WebGL context is lost and the model comes back (floor3d-card.ts, _showRestoring). */
+  .f3d-restoring {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 5;
+    max-width: calc(100% - 24px);
+    padding: 5px 14px;
+    box-sizing: border-box;
+    border-radius: 14px;
+    background: var(--card-background-color, rgba(255, 255, 255, 0.85));
+    color: var(--secondary-text-color, #727272);
+    border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.3));
+    font-size: 13px;
+    line-height: 1.3;
+    text-align: center;
+    pointer-events: none;
+  }
   .f3d-icon {
     width: 44px;
     height: 44px;

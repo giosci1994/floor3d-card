@@ -195,6 +195,7 @@ export class Floor3dCard extends LitElement {
   // Where the view was when the card is built again after a lost context (see _rebuildAfterContextLoss).
   private _keptView?: { position: number[]; target: number[]; levels: boolean[] };
   private _loadingEl?: HTMLElement;
+  private _restoringEl?: HTMLElement; // "Restoring the 3D view": while the WebGL context is lost and the card is built again
   private _pausedEl?: HTMLElement; // paused preview of the card editor: its last picture
   private _urlListener = (): void => this._applyUrlView(true);
   private _urlView?: string | null; // value of the url_parameters.zoom parameter last applied
@@ -479,6 +480,7 @@ export class Floor3dCard extends LitElement {
     clearTimeout(this._contextTimer);
     this._contextTimer = undefined;
     this._contextLost = false;
+    this._showRestoring(false);
     if (!this._renderer || !this._modelready) return;
     for (const light of this._shadowLights) {
       if (light.castShadow) {
@@ -496,6 +498,7 @@ export class Floor3dCard extends LitElement {
   private _onContextLost(): void {
     if (!this._renderer || !this._modelready) return;
     this._contextLost = true;
+    this._showRestoring(true);
     clearTimeout(this._contextTimer);
     this._contextTimer = window.setTimeout(() => this._checkContext(), this._contextWaitMs);
   }
@@ -532,6 +535,24 @@ export class Floor3dCard extends LitElement {
       levels: (this._displaylevels || []).slice(),
     };
     this.rerender();
+  }
+
+  // A light line at the bottom of the card while the browser has taken the context away and the model
+  // is not back yet (the wait, then the rebuild): in place of a black or empty card. Removed when the
+  // context comes back or the model is drawn again.
+  private _showRestoring(on: boolean): void {
+    if (!on) {
+      this._restoringEl?.remove();
+      this._restoringEl = undefined;
+      return;
+    }
+    if (!this._card || (this._restoringEl && this._card.contains(this._restoringEl))) return;
+    const el = document.createElement('div');
+    el.className = 'f3d-restoring';
+    el.setAttribute('role', 'status');
+    el.textContent = this._t('restoring');
+    this._card.appendChild(el);
+    this._restoringEl = el;
   }
 
   // The view of _keptView, once the model is back.
@@ -1711,6 +1732,7 @@ export class Floor3dCard extends LitElement {
 
     if (this._content && this._renderer) {
       this._modelready = true;
+      this._showRestoring(false);
       this._toEditor({ objects: this._modelObjectNames() });
       this._levelbar = document.createElement('div');
       this._zoombar = document.createElement('div');

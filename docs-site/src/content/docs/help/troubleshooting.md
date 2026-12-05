@@ -41,7 +41,7 @@ A model without ceilings lets the sun of noon in from above. List the indoor flo
 
 ## The card went black
 
-The browser can take the 3D context away from a card when many are open, when an app stays in the background for a long time on a phone, or when the GPU driver restarts. Before 2.15.0 the card stayed black until the page was loaded again. Now it draws again when the browser gives the context back, and when it doesn't (after 3 seconds, or when the card is shown again) it builds the model again, with the camera and the levels where they were: the console says `the WebGL context was lost and has not come back`. It does this at most 3 times in a minute. If it still happens often, try fewer cards open at once, or a lighter [quality](/floor3d-card/features/wall-tablets/#quality).
+The browser can take the 3D context away from a card when many are open, when an app stays in the background for a long time on a phone, or when the GPU driver restarts. Before 2.15.0 the card stayed black until the page was loaded again. Now it draws again when the browser gives the context back, and when it doesn't (after 3 seconds, or when the card is shown again) it builds the model again, with the camera and the levels where they were: the console says `the WebGL context was lost and has not come back`. Since 2.16.0 a light line at the bottom of the card, *Restoring the 3D view…* (in the language of the card), says so from the moment the context is lost until the model is back. The card does this at most 3 times in a minute. If it still happens often, try fewer cards open at once, or a lighter [quality](/floor3d-card/features/wall-tablets/#quality).
 
 ## A tap does nothing
 
