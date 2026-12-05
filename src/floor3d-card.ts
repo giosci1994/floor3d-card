@@ -4,8 +4,8 @@ import { HomeAssistant, LovelaceCardEditor, fireEvent, forwardHaptic } from './h
 // The editor is loaded on demand by getConfigElement(): devices that only show the card never download it.
 import { HassEntity } from 'home-assistant-js-websocket';
 import { createObjectGroupConfigArray, getLovelace } from './helpers';
-import { matchObjects, normalizeConfig, objectPattern, switchOn } from './config';
-import type { Floor3dCardConfig, EntityConfig, EntityObjects } from './types';
+import { isObject, matchObjects, normalizeConfig, objectPattern, switchOn } from './config';
+import type { ActionConfig, Floor3dCardConfig, EntityConfig, EntityObjects } from './types';
 import { CARD_VERSION, EDITOR_EVENT, PREVIEW_EVENT } from './const';
 import { previewState } from './preview';
 import { cardStyles } from './styles';
@@ -42,6 +42,7 @@ import { Object3D } from 'three';
 
 const LIGHT_ANIMATION_FRAME_MS = 33; // only trackers or the shower moving: at most 30 frames per second
 const MOVING_SHADOW_MS = 300; // shadows of a moving door: redrawn at most this often, and at the end
+const DOUBLE_TAP_MS = 250; // an object with a double_tap_action waits this long for a second tap
 const FRAME_SLACK_MS = 4; // max_fps: a frame this much earlier than its time still counts (see _animationLoop)
 const CONTEXT_WAIT_MS = 3000; // a lost WebGL context that doesn't come back by itself: the card is built again after this
 const CONTEXT_REBUILDS = 3; // at most this many rebuilds after a lost context...
@@ -198,6 +199,8 @@ export class Floor3dCard extends LitElement {
   private _urlListener = (): void => this._applyUrlView(true);
   private _urlView?: string | null; // value of the url_parameters.zoom parameter last applied
   private _longpressTimeout: any;
+  // The first tap on an object with a double_tap_action, waiting to see if a second one comes.
+  private _pendingTap?: { entity: EntityConfig; timer: any; run: () => void };
   // A press on the model: becomes a tap or a long press unless the finger moves (then it is a drag).
   private _tap?: { id: number; x: number; y: number; t: number; long: boolean } | null;
   private _changeListener: () => void;
@@ -338,6 +341,7 @@ export class Floor3dCard extends LitElement {
     this._resizeObserver.disconnect();
 
     this._cancelTap();
+    this._clearPendingTap();
     this._boxes.disconnect();
     this._cameras.disconnect();
     this._kiosk.stop();
@@ -709,6 +713,7 @@ export class Floor3dCard extends LitElement {
     el.removeEventListener('keydown', this._performActionListener);
     el.removeEventListener('dblclick', this._performActionListener);
     this._cancelTap();
+    this._clearPendingTap();
   }
 
   // Touch and mouse alike: a press that neither moves nor lasts is a tap, one held still is a long
@@ -739,9 +744,77 @@ export class Floor3dCard extends LitElement {
       if (!tap.long && hit) this._toEditor({ picked: hit.object.name, ...this._pickedPoint(hit) });
       return;
     }
-    if (!tap.long && performance.now() - tap.t < 500 && (this._config.click == 'yes' || this._selectionModeEnabled)) {
-      this._firEvent(this._getintersect(tap.x, tap.y));
+    if (tap.long || performance.now() - tap.t >= 500) return;
+    const intersects = this._getintersect(tap.x, tap.y);
+    const entity = this._entityAt(intersects);
+    // An object with a tap_action or a double_tap_action answers to a tap whatever click says.
+    if (entity && this._hasOwnTap(entity)) this._ownTap(entity, intersects);
+    else if (this._config.click == 'yes' || this._selectionModeEnabled) this._firEvent(intersects);
+  }
+
+  // The entity of the first object under the tap, unless the editor is selecting objects.
+  private _entityAt(intersects: THREE.Intersection[]): EntityConfig | undefined {
+    if (this._selectionModeEnabled || intersects.length == 0 || intersects[0].object.name == '') return undefined;
+    const i = this._entityIndexForObject(intersects[0].object.name);
+    return i < 0 ? undefined : this._config.entities[i];
+  }
+
+  // The action of Home Assistant an entity has for a tap ('tap'), a long press ('hold') or a double tap
+  // ('double_tap'): undefined when it has none, and then the card does what it always did.
+  private _haAction(entity: EntityConfig, which: 'tap' | 'hold' | 'double_tap'): ActionConfig | undefined {
+    const config: any = entity[(which + '_action') as 'tap_action'];
+    return config && typeof config === 'object' && typeof config.action === 'string' ? config : undefined;
+  }
+
+  private _hasOwnTap(entity: EntityConfig): boolean {
+    return !!(this._haAction(entity, 'tap') || this._haAction(entity, 'double_tap'));
+  }
+
+  // Home Assistant runs it (confirmation, navigation, a service with its data and target...), as it
+  // does for its own cards. "none" does nothing.
+  private _runHaAction(entity: EntityConfig, which: 'tap' | 'hold' | 'double_tap'): void {
+    if (this._haAction(entity, which)?.action === 'none') return;
+    const config: any = { entity: entity.entity };
+    (['tap', 'hold', 'double_tap'] as const).forEach((kind) => {
+      const action = this._haAction(entity, kind);
+      if (action) config[kind + '_action'] = action;
+    });
+    fireEvent(this, 'hass-action', { config, action: which });
+  }
+
+  // A tap on an object that has a tap_action or a double_tap_action. With a double_tap_action the tap
+  // waits DOUBLE_TAP_MS for a second one on the same object; without, it answers at once.
+  private _ownTap(entity: EntityConfig, intersects: THREE.Intersection[]): void {
+    const single = (): void => {
+      this._pendingTap = undefined;
+      if (this._haAction(entity, 'tap')) this._runHaAction(entity, 'tap');
+      else if (this._config.click == 'yes') this._firEvent(intersects); // no tap_action: action, as before
+    };
+    if (!this._haAction(entity, 'double_tap')) {
+      this._flushPendingTap();
+      single();
+      return;
     }
+    if (this._pendingTap && this._pendingTap.entity === entity) {
+      this._clearPendingTap();
+      this._runHaAction(entity, 'double_tap');
+      return;
+    }
+    this._flushPendingTap(); // the first tap of another object doesn't wait any longer
+    this._pendingTap = { entity, timer: setTimeout(single, DOUBLE_TAP_MS), run: single };
+  }
+
+  private _clearPendingTap(): void {
+    if (this._pendingTap) clearTimeout(this._pendingTap.timer);
+    this._pendingTap = undefined;
+  }
+
+  // Runs now the tap that was waiting for a second one.
+  private _flushPendingTap(): void {
+    const pending = this._pendingTap;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.run();
   }
 
   private _onLongPress(): void {
@@ -799,6 +872,10 @@ export class Floor3dCard extends LitElement {
     const i = this._entityIndexForObject(intersects[0].object.name);
     if (i < 0) return;
     const entity = this._config.entities[i];
+    if (this._haAction(entity, 'hold')) {
+      this._runHaAction(entity, 'hold');
+      return;
+    }
     const action = entity.long_press_action || (this._config.click == 'yes' ? 'more-info' : undefined);
     switch (action) {
       case 'more-info':
@@ -870,9 +947,13 @@ export class Floor3dCard extends LitElement {
                   entity_id: entity.entity,
                 });
               } else if (entity.type3d == 'gesture') {
-                this._hass.callService(entity.gesture.domain, entity.gesture.service, {
-                  entity_id: entity.entity,
-                });
+                const { domain, service, data, target } = entity.gesture;
+                const serviceData = { entity_id: entity.entity, ...(isObject(data) ? data : {}) };
+                if (isObject(target) && Object.keys(target).length) {
+                  this._hass.callService(domain, service, serviceData, target);
+                } else {
+                  this._hass.callService(domain, service, serviceData);
+                }
               } else if (details) {
                 // A camera shows its picture; a thermostat its temperature, to change it.
                 fireEvent(this, 'hass-more-info', { entityId: entity.entity });
@@ -916,6 +997,9 @@ export class Floor3dCard extends LitElement {
   private _performAction(e: any): void {
     if (this._pickMode) return;
     const intersects = e && e.clientX !== undefined ? this._getintersect(e.clientX, e.clientY) : [];
+    // An object with its own taps (tap_action, double_tap_action) runs those, not the action of its type.
+    const entity = this._entityAt(intersects);
+    if (entity && this._hasOwnTap(entity)) return;
     this._defaultaction(intersects);
   }
 

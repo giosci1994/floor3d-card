@@ -4396,3 +4396,286 @@ test(
     assert.equal((await run({ quality: 'low', max_fps: 120 })).ms, 1000 / 120, 'also above the profile');
   },
 );
+
+test(
+  'tap_action, hold_action and double_tap_action go to Home Assistant as hass-action; action, long_press_action and gesture do what they did',
+  { timeout: TIMEOUT },
+  async () => {
+    const tapAction = { action: 'toggle' };
+    const holdAction = { action: 'navigate', navigation_path: '/lovelace/kitchen' };
+    const doubleAction = {
+      action: 'perform-action',
+      perform_action: 'light.turn_on',
+      data: { brightness: 100 },
+      target: { entity_id: 'light.lamp_1' },
+    };
+    const entities = [
+      // The three of Home Assistant on the table.
+      {
+        entity: 'sensor.t_living',
+        type3d: 'color',
+        object_id: 'table',
+        tap_action: tapAction,
+        hold_action: holdAction,
+        double_tap_action: doubleAction,
+      },
+      // Only a tap_action: it answers at once.
+      { entity: 'light.lamp_2', type3d: 'color', object_id: 'bed', tap_action: { action: 'url', url_path: '/x' } },
+      // Only a hold_action: a tap is still the action of the card.
+      {
+        entity: 'light.lamp_3',
+        type3d: 'color',
+        object_id: 'wardrobe',
+        action: 'more-info',
+        hold_action: { action: 'more-info' },
+      },
+      // What there was: action and long_press_action.
+      {
+        entity: 'sensor.t_living',
+        type3d: 'color',
+        object_id: 'sofa',
+        action: 'more-info',
+        long_press_action: 'more-info',
+      },
+      // A gesture as before, and one with data and target.
+      {
+        entity: 'script.night',
+        type3d: 'gesture',
+        object_id: 'floor_living',
+        gesture: { domain: 'script', service: 'turn_on' },
+      },
+      {
+        entity: 'script.day',
+        type3d: 'gesture',
+        object_id: 'floor_bed',
+        gesture: {
+          domain: 'script',
+          service: 'turn_on',
+          data: { variables: { mode: 'day' } },
+          target: { area_id: 'kitchen' },
+        },
+      },
+      // none: nothing happens, not even the action of the card.
+      {
+        entity: 'light.lamp_5',
+        type3d: 'color',
+        object_id: 'ground',
+        action: 'more-info',
+        tap_action: { action: 'none' },
+      },
+    ];
+    const spots = {
+      table: [510, 80, 650],
+      bed: [950, 55, 550],
+      wardrobe: [1050, 220, 880],
+      sofa: [370, 50, 800],
+      floor_living: [640, 6, 520],
+      floor_bed: [760, 6, 500],
+      ground: [100, 2, 100],
+    };
+    // A page with the events Home Assistant would get, and what each pointerup found already done.
+    const watch = async (extra) => {
+      const { page, errors } = await open(house({ entities, ...extra }));
+      await page.evaluate(() => {
+        const card = window.__card;
+        window.__acts = [];
+        window.__info = [];
+        window.__up = [];
+        card.addEventListener('hass-action', (e) => window.__acts.push(JSON.parse(JSON.stringify(e.detail))));
+        card.addEventListener('hass-more-info', (e) => window.__info.push(e.detail.entityId));
+        // After the card has handled it: the actions it had run by then.
+        card._content.addEventListener('pointerup', () => window.__up.push(window.__acts.length));
+      });
+      return { page, errors };
+    };
+    const at = async (page, name) => {
+      const [x, y] = await projected(page, spots[name]);
+      const hit = await page.evaluate(([x, y]) => window.__card._getintersect(x, y)[0]?.object.name, [x, y]);
+      assert.equal(hit, name, 'the tap lands on ' + name);
+      return [x, y];
+    };
+    const seen = (page) => page.evaluate(() => ({ acts: window.__acts, info: window.__info, calls: window.__calls }));
+    const reset = (page) =>
+      page.evaluate(() => {
+        window.__acts.length = window.__info.length = window.__up.length = window.__calls.length = 0;
+      });
+    const hold = async (page, [x, y]) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.waitForTimeout(700);
+      await page.mouse.up();
+    };
+
+    let { page, errors } = await watch({ click: 'yes' });
+    const config = (...kinds) => ({
+      entity: 'sensor.t_living',
+      ...Object.fromEntries(kinds.map(([k, v]) => [k, v])),
+    });
+    const full = config(['tap_action', tapAction], ['hold_action', holdAction], ['double_tap_action', doubleAction]);
+
+    // The table has a double_tap_action: a tap waits for a second one, then goes.
+    let spot = await at(page, 'table');
+    await page.mouse.click(...spot);
+    assert.deepEqual(await page.evaluate(() => window.__up), [0], 'the tap waits');
+    await until(page, () => window.__acts.length > 0, null, 'the tap goes');
+    assert.deepEqual((await seen(page)).acts, [{ config: full, action: 'tap' }]);
+    await reset(page);
+    // Two taps: the double tap, and not the tap.
+    await page.mouse.click(...spot);
+    await page.mouse.click(...spot);
+    await until(page, () => window.__acts.length > 0, null, 'the double tap goes');
+    await page.waitForTimeout(400);
+    assert.deepEqual((await seen(page)).acts, [{ config: full, action: 'double_tap' }], 'only the double tap');
+    await reset(page);
+    // A long press: the hold, and no tap after it.
+    await hold(page, spot);
+    await page.waitForTimeout(400);
+    assert.deepEqual((await seen(page)).acts, [{ config: full, action: 'hold' }]);
+    assert.deepEqual((await seen(page)).info, []);
+    await reset(page);
+
+    // The bed has only a tap_action: at once, and its config alone.
+    spot = await at(page, 'bed');
+    await page.mouse.click(...spot);
+    assert.deepEqual(await page.evaluate(() => window.__up), [1], 'a tap without a double tap goes at once');
+    assert.deepEqual((await seen(page)).acts, [
+      { config: { entity: 'light.lamp_2', tap_action: { action: 'url', url_path: '/x' } }, action: 'tap' },
+    ]);
+    await reset(page);
+
+    // The wardrobe: the tap is the action of the card, the long press is the hold_action.
+    spot = await at(page, 'wardrobe');
+    await page.mouse.click(...spot);
+    assert.deepEqual(await seen(page), { acts: [], info: ['light.lamp_3'], calls: [] });
+    await reset(page);
+    await hold(page, spot);
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_3', hold_action: { action: 'more-info' } }, action: 'hold' }],
+      info: [],
+      calls: [],
+    });
+    await reset(page);
+
+    // The sofa, as in 2.14.0: more-info for a tap and for a long press, nothing for Home Assistant.
+    spot = await at(page, 'sofa');
+    await page.mouse.click(...spot);
+    await hold(page, spot);
+    assert.deepEqual(await seen(page), { acts: [], info: ['sensor.t_living', 'sensor.t_living'], calls: [] });
+    await reset(page);
+
+    // Gestures: the service with the entity alone, as before; with data and target.
+    await page.mouse.click(...(await at(page, 'floor_living')));
+    assert.deepEqual((await seen(page)).calls, [['script', 'turn_on', { entity_id: 'script.night' }]]);
+    await reset(page);
+    await page.mouse.click(...(await at(page, 'floor_bed')));
+    assert.deepEqual((await seen(page)).calls, [
+      ['script', 'turn_on', { entity_id: 'script.day', variables: { mode: 'day' } }, { area_id: 'kitchen' }],
+    ]);
+    await reset(page);
+
+    // none: nothing, not even the action of the card.
+    await page.mouse.click(...(await at(page, 'ground')));
+    await page.waitForTimeout(400);
+    assert.deepEqual(await seen(page), { acts: [], info: [], calls: [] });
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Without click: an object with a tap_action answers to a tap, and its double click doesn't run the
+    // action of its type; one without still runs it on a double click, and not on a tap.
+    ({ page, errors } = await watch({
+      entities: [
+        { entity: 'light.lamp_6', type3d: 'light', object_id: 'floor_bed', tap_action: { action: 'toggle' } },
+        {
+          entity: 'script.night',
+          type3d: 'gesture',
+          object_id: 'floor_living',
+          gesture: { domain: 'script', service: 'turn_on' },
+        },
+      ],
+    }));
+    await page.mouse.click(...(await at(page, 'floor_bed')));
+    assert.deepEqual(await seen(page), {
+      acts: [{ config: { entity: 'light.lamp_6', tap_action: { action: 'toggle' } }, action: 'tap' }],
+      info: [],
+      calls: [],
+    });
+    await reset(page);
+    await page.mouse.dblclick(...(await at(page, 'floor_bed')));
+    assert.deepEqual((await seen(page)).calls, [], 'a double click does not toggle the light on top of its tap_action');
+    assert.equal((await seen(page)).acts.length, 2, 'two taps');
+    await reset(page);
+    spot = await at(page, 'floor_living');
+    await page.mouse.click(...spot);
+    assert.deepEqual((await seen(page)).calls, [], 'a tap does nothing without click');
+    await page.mouse.dblclick(...spot);
+    assert.deepEqual((await seen(page)).calls, [['script', 'turn_on', { entity_id: 'script.night' }]]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: the actions of an entity have the three selectors of Home Assistant, and a gesture its data and target',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', light: {}, action: 'more-info' },
+        {
+          entity: 'script.night',
+          type3d: 'gesture',
+          object_id: 'bed',
+          gesture: { domain: 'script', service: 'turn_on' },
+        },
+      ],
+    });
+    const { page, errors } = await open(config);
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      const fields = async (index) => {
+        ed._view = { list: 'entities', index };
+        await ed.updateComplete;
+        const out = {};
+        const walk = (form, s) =>
+          s.forEach((x) =>
+            x.schema ? walk(form, x.schema) : (out[x.name] = [Object.keys(x.selector || {})[0], form.computeLabel(x)]),
+          );
+        [...ed.shadowRoot.querySelectorAll('ha-form')].forEach((form) => walk(form, form.schema));
+        return out;
+      };
+      const light = await fields(0);
+      const gesture = await fields(1);
+      // A tap_action chosen in the selector goes into the entity, as the YAML has it.
+      ed._view = { list: 'entities', index: 0 };
+      await ed.updateComplete;
+      const form = [...ed.shadowRoot.querySelectorAll('ha-form')].find((f) =>
+        JSON.stringify(f.schema).includes('tap_action'),
+      );
+      form.dispatchEvent(
+        new CustomEvent('value-changed', {
+          detail: {
+            value: { ...form.data, tap_action: { action: 'navigate', navigation_path: '/x' }, hold_action: '' },
+          },
+        }),
+      );
+      return { light, gesture, entity: ed._config.entities[0] };
+    });
+    for (const name of ['tap_action', 'hold_action', 'double_tap_action'])
+      assert.equal(seen.light[name][0], 'ui_action', name + ' is the selector of Home Assistant');
+    assert.equal(seen.light.tap_action[1], 'Tap action');
+    assert.equal(seen.light.action[1], 'Card action on tap', 'the card action keeps its field, with another name');
+    assert.equal(seen.gesture.data[0], 'object');
+    assert.equal(seen.gesture.target[0], 'target');
+    assert.deepEqual(seen.entity.tap_action, { action: 'navigate', navigation_path: '/x' });
+    assert.equal('hold_action' in seen.entity, false, 'an empty one is left out');
+    assert.equal(seen.entity.action, 'more-info', 'the others stay');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
