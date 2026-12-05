@@ -1501,26 +1501,32 @@ export class Floor3dCard extends LitElement {
       if (this._config.mtlfile && this._config.mtlfile != '') {
         const mtlLoader: MTLLoader = new MTLLoader();
         mtlLoader.setPath(path);
+        const onError = this._loadError(path + this._config.mtlfile);
         mtlLoader.load(
           this._config.mtlfile,
-          this._onLoaded3DMaterials.bind(this),
-          this._onLoadMaterialProgress.bind(this),
-          this._loadError(path + this._config.mtlfile),
+          (materials) => scene === this._scene && this._onLoaded3DMaterials(materials, scene),
+          (progress) => scene === this._scene && this._onLoadMaterialProgress(progress),
+          (error) => scene === this._scene && onError(error),
         );
       } else {
-        this._loadOBJ(path);
+        this._loadOBJ(path, scene);
       }
     } else {
       //glb format
-      this._loadGLB(path);
+      this._loadGLB(path, scene);
     }
   }
 
   // A .glb model, also one compressed with Draco or meshopt (glb.ts). The file is read first, and the
-  // decoder it needs is loaded only then.
-  private _loadGLB(path: string): void {
+  // decoder it needs is loaded only then. A load whose scene is no longer the card's (the card was set
+  // up again meanwhile, see rerender) ends without touching the new one: it would add its model to it
+  // a second time.
+  private _loadGLB(path: string, scene: THREE.Scene): void {
     const file = path + this._config.objfile;
-    const onError = this._loadError(file);
+    const failed = this._loadError(file);
+    const onError = (error: any): void => {
+      if (scene === this._scene) failed(error);
+    };
     const fileLoader = new THREE.FileLoader();
     fileLoader.setResponseType('arraybuffer');
     fileLoader.load(
@@ -1528,26 +1534,32 @@ export class Floor3dCard extends LitElement {
       async (data) => {
         try {
           await this._showPreparing();
-          this._onLoadedGLTF3DModel(await parseGLB(data as ArrayBuffer, path, this._config.draco_decoder_path));
+          if (scene !== this._scene) return;
+          const gltf = await parseGLB(data as ArrayBuffer, path, this._config.draco_decoder_path);
+          if (scene === this._scene) this._onLoadedGLTF3DModel(gltf);
         } catch (error) {
           onError(error);
         }
       },
-      this._onloadedGLTF3DProgress.bind(this),
+      (progress) => scene === this._scene && this._onloadedGLTF3DProgress(progress),
       onError,
     );
   }
 
   // An .obj model: read as text, then parsed once the loading screen says so (parsing a big OBJ takes
   // a while, and the screen used to stay at 100% meanwhile).
-  private _loadOBJ(path: string, materials?: MTLLoader.MaterialCreator): void {
+  private _loadOBJ(path: string, scene: THREE.Scene, materials?: MTLLoader.MaterialCreator): void {
     const file = path + this._config.objfile;
-    const onError = this._loadError(file);
+    const failed = this._loadError(file);
+    const onError = (error: any): void => {
+      if (scene === this._scene) failed(error);
+    };
     new THREE.FileLoader().load(
       file,
       async (text) => {
         try {
           await this._showPreparing();
+          if (scene !== this._scene) return;
           const objLoader = new OBJLoader();
           if (materials) objLoader.setMaterials(materials);
           this._onLoaded3DModel(objLoader.parse(text as string));
@@ -1555,7 +1567,7 @@ export class Floor3dCard extends LitElement {
           onError(error);
         }
       },
-      this._onLoadObjectProgress.bind(this),
+      (progress) => scene === this._scene && this._onLoadObjectProgress(progress),
       onError,
     );
   }
@@ -2368,7 +2380,7 @@ export class Floor3dCard extends LitElement {
     this._camera.updateProjectionMatrix();
   }
 
-  private _onLoaded3DMaterials(materials: MTLLoader.MaterialCreator): void {
+  private _onLoaded3DMaterials(materials: MTLLoader.MaterialCreator, scene: THREE.Scene): void {
     // Materials Loaded Event: last root material passed to the function
     materials.preload();
     let path = this._config.path;
@@ -2376,7 +2388,7 @@ export class Floor3dCard extends LitElement {
     if (lastChar != '/') {
       path = path + '/';
     }
-    this._loadOBJ(path, materials);
+    this._loadOBJ(path, scene, materials);
   }
 
   // What the card does with the entities of each type3d: setup when the model is loaded, show once

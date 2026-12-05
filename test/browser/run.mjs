@@ -4679,3 +4679,54 @@ test(
     await page.close();
   },
 );
+
+test(
+  'rerender while the model is still loading: the old load is dropped, one model and one set of lights',
+  { timeout: TIMEOUT },
+  async () => {
+    for (const [files, reading] of [
+      [{ objfile: 'home.obj', mtlfile: 'home.mtl' }, '_loadOBJ'],
+      [{ objfile: 'home.glb', mtlfile: undefined }, '_loadGLB'],
+    ]) {
+      const { page, errors } = await open(house({ ...files, entities: lamps(3) }));
+      await page.evaluate((reading) => {
+        const card = window.__card;
+        window.__loads = 0;
+        const loaded = card._onLoaded3DModel.bind(card);
+        card._onLoaded3DModel = (...args) => {
+          window.__loads++;
+          return loaded(...args);
+        };
+        // The reload button of the editor twice: the second comes when the first model is being read.
+        const read = card[reading].bind(card);
+        let again = true;
+        card[reading] = (...args) => {
+          if (again) {
+            again = false;
+            card.rerender();
+          }
+          return read(...args);
+        };
+        card.rerender();
+      }, reading);
+      await until(page, () => window.__card._modelready, null, 'the model is back', 60000);
+      // What the old load would do comes at about the same time as the new one.
+      await page.waitForTimeout(1500);
+      const found = await page.evaluate(() => {
+        const card = window.__card;
+        let lights = 0;
+        card._scene.traverse((o) => o.isPointLight && lights++);
+        return {
+          loads: window.__loads,
+          tables: card._scene.getObjectsByProperty('name', 'table').length,
+          lights,
+          canvases: card._content.querySelectorAll('canvas').length,
+        };
+      });
+      assert.deepEqual(found, { loads: 1, tables: 1, lights: 3, canvases: 1 }, files.objfile);
+      assert.ok((await brightness(page)) > 0.03, 'the model is drawn');
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  },
+);
