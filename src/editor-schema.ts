@@ -242,6 +242,7 @@ export const SECTIONS: Section[] = [
       [
         row(bool('click'), bool('editModeNotifications')),
         row(bool('selectionMode'), bool('show_axes')),
+        row(bool('show_object_names')),
         bool('overlay'),
       ],
       ...(config.overlay === 'yes' || config.overlay === true

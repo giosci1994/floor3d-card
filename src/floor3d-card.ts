@@ -24,6 +24,7 @@ import { Texts } from './texts';
 import { Walls, WallsHost } from './walls';
 import { forgetModels, keepModel, takeModel } from './model-cache';
 import { MarkerOverlay } from './marker-overlay';
+import { ObjectNames, ObjectNamesHost } from './object-names';
 import { Kiosk } from './kiosk';
 import { LOW_SUN_MAP, SUN_MAP, frameLimit, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
 import { CLIMATE_COLORS, activeAlarms, climateAction } from './maps';
@@ -164,6 +165,8 @@ export class Floor3dCard extends LitElement {
   // The cameras on screen (camera-overlay.ts): their icons over the model, the picture that pops up.
   private _cameras = new CameraOverlay(this._camerasHost(), this._boxes);
   private _markers = new MarkerOverlay(this._camerasHost(), this._boxes);
+  // show_object_names (object-names.ts): the name of the object under the mouse, in a small box.
+  private _names = new ObjectNames(this._namesHost());
   // kiosk: yes (kiosk.ts): the tour of the views, and the way back after a touch.
   private _kiosk = new Kiosk(this._kioskHost());
   private _lowQuality = false; // quality: low, or auto on a weak device (quality.ts)
@@ -182,6 +185,7 @@ export class Floor3dCard extends LitElement {
   private _performActionListener: EventListener;
   private _pointerDownListener: EventListener;
   private _pointerMoveListener: EventListener;
+  private _pointerLeaveListener = (): void => this._names.leave();
   private _pointerUpListener: EventListener;
   private _pointerCancelListener: EventListener;
   private _contextRestoredListener = (): void => this._onContextRestored();
@@ -346,6 +350,7 @@ export class Floor3dCard extends LitElement {
     this._boxes.disconnect();
     this._cameras.disconnect();
     this._markers.disconnect();
+    this._names.disconnect();
     this._kiosk.stop();
     // The preview going away while the editor is paused (Home Assistant replaces it at every change
     // of the config): the next one shows its last picture, with the camera where it was.
@@ -716,6 +721,7 @@ export class Floor3dCard extends LitElement {
     const el = this._content;
     el.addEventListener('pointerdown', this._pointerDownListener);
     el.addEventListener('pointermove', this._pointerMoveListener);
+    el.addEventListener('pointerleave', this._pointerLeaveListener);
     el.addEventListener('pointerup', this._pointerUpListener);
     el.addEventListener('pointercancel', this._pointerCancelListener);
     el.addEventListener('keydown', this._performActionListener);
@@ -730,6 +736,8 @@ export class Floor3dCard extends LitElement {
     if (!el) return;
     el.removeEventListener('pointerdown', this._pointerDownListener);
     el.removeEventListener('pointermove', this._pointerMoveListener);
+    el.removeEventListener('pointerleave', this._pointerLeaveListener);
+    this._names.hide();
     el.removeEventListener('pointerup', this._pointerUpListener);
     el.removeEventListener('pointercancel', this._pointerCancelListener);
     el.removeEventListener('keydown', this._performActionListener);
@@ -742,12 +750,15 @@ export class Floor3dCard extends LitElement {
   // press, anything else (rotating, panning, pinching) belongs to the camera controls.
   private _onPointerDown(e: PointerEvent): void {
     this._cancelTap();
+    // show_object_names: Alt + click copies the name of the object, and is not a tap on it.
+    if (this._names.altClick(e)) return;
     if (!e.isPrimary || (e.pointerType == 'mouse' && e.button != 0)) return;
     this._tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), long: false };
     this._longpressTimeout = setTimeout(() => this._onLongPress(), 550);
   }
 
   private _onPointerMove(e: PointerEvent): void {
+    this._names.move(e);
     if (!this._tap) return;
     if (!e.isPrimary) {
       this._cancelTap(); // second finger: pinch
@@ -3172,6 +3183,24 @@ export class Floor3dCard extends LitElement {
       levelShown: (level) => card._levelShown(level),
       renderBoxes: (force) => card._renderBoxes(force),
       object: (name) => card._object(name),
+    };
+  }
+
+  private _namesHost(): ObjectNamesHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    return {
+      get card() {
+        return card._card;
+      },
+      get config() {
+        return card._config;
+      },
+      get editorPreview() {
+        return card._isEditorPreview();
+      },
+      t: (key) => card._t(key),
+      nameAt: (x, y) => card._getintersect(x, y)[0]?.object.name || undefined,
     };
   }
 

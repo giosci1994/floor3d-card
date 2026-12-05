@@ -5039,3 +5039,133 @@ test(
     await page.close();
   },
 );
+
+test(
+  'show_object_names: the name of the object under the mouse in a small box, Alt + click or its button copies it; off by default, mouse only, always on in the editor preview',
+  { timeout: TIMEOUT },
+  async () => {
+    const spots = { table: [510, 80, 650], bed: [950, 55, 550] };
+    const entities = [{ entity: 'light.lamp_1', type3d: 'color', object_id: 'bed', action: 'more-info' }];
+    const watch = async (extra, setup) => {
+      const { page, errors } = await open(house({ entities, click: 'yes', ...extra }));
+      await page.evaluate(() => {
+        window.__copied = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (text) => void window.__copied.push(text) },
+        });
+        window.__moreInfo = [];
+        window.__card.addEventListener('hass-more-info', (e) => window.__moreInfo.push(e.detail.entityId));
+      });
+      await setup?.(page);
+      return { page, errors };
+    };
+    const at = async (page, name) => {
+      const [x, y] = await projected(page, spots[name]);
+      const hit = await page.evaluate(([x, y]) => window.__card._getintersect(x, y)[0]?.object.name, [x, y]);
+      assert.equal(hit, name, 'the point is on ' + name);
+      return [x, y];
+    };
+    const box = (page) =>
+      page.evaluate(() => {
+        const el = window.__card.shadowRoot.querySelector('.f3d-name-box');
+        if (!el || el.hidden) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          text: el.querySelector('.f3d-name').textContent,
+          x: r.left,
+          y: r.top,
+          copied: el.classList.contains('copied'),
+        };
+      });
+    const shown = (page, text) =>
+      eventually(async () => {
+        const b = await box(page);
+        return b && b.text === text && b;
+      }, 'the box says ' + text);
+
+    // On: the name of each object under the pointer, next to it.
+    let { page, errors } = await watch({ show_object_names: 'yes' });
+    const table = await at(page, 'table');
+    const bed = await at(page, 'bed');
+    assert.equal(await box(page), null, 'nothing before the mouse moves');
+    await page.mouse.move(...table);
+    let b = await shown(page, 'table');
+    assert.ok(b.x >= table[0] - 2 && b.x <= table[0] + 40, 'next to the pointer: ' + b.x + ' / ' + table[0]);
+    await page.mouse.move(...bed);
+    b = await shown(page, 'bed');
+    assert.ok(b.x >= bed[0] - 2 && b.x <= bed[0] + 40, 'it follows: ' + b.x + ' / ' + bed[0]);
+    // Over nothing (the dark background): no box.
+    await page.mouse.move(5, 5);
+    await eventually(async () => (await box(page)) === null, 'the box goes over the background');
+
+    // Alt + click on an object copies its name; it is not a tap (the bed would open its entity).
+    await page.mouse.move(...table);
+    await shown(page, 'table');
+    await page.keyboard.down('Alt');
+    await page.mouse.click(...bed);
+    await page.keyboard.up('Alt');
+    await eventually(() => page.evaluate(() => window.__copied.length), 'the name is copied');
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['bed']);
+    assert.equal((await box(page)).copied, true, 'the box says it was copied');
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), [], 'Alt + click is not a tap');
+    // The same click without Alt is a tap, as always.
+    await page.mouse.click(...bed);
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), ['light.lamp_1']);
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['bed'], 'and copies nothing');
+
+    // The button of the box: the pointer rests, goes to the button, and the name is copied.
+    await page.mouse.move(...table);
+    await shown(page, 'table');
+    await page.waitForTimeout(600);
+    const button = await page.evaluate(() => {
+      const r = window.__card.shadowRoot.querySelector('.f3d-name-copy').getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    await page.mouse.move(...button, { steps: 6 });
+    assert.equal((await box(page)).text, 'table', 'the box stays under the pointer going to the button');
+    await page.mouse.click(...button);
+    await eventually(() => page.evaluate(() => window.__copied.length > 1), 'the button copies');
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['bed', 'table']);
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), ['light.lamp_1'], 'the button is not a tap');
+
+    // A drag of the camera hides it; a finger and a pen never show it.
+    await page.mouse.move(...table);
+    await shown(page, 'table');
+    await page.mouse.down();
+    await page.mouse.move(table[0] + 20, table[1] + 5);
+    await eventually(async () => (await box(page)) === null, 'the box goes while the camera is dragged');
+    await page.mouse.up();
+    await page.evaluate(([x, y]) => {
+      const content = window.__card._content;
+      for (const pointerType of ['touch', 'pen'])
+        content.dispatchEvent(
+          new PointerEvent('pointermove', { pointerType, isPrimary: true, clientX: x, clientY: y, bubbles: true }),
+        );
+    }, bed);
+    await page.waitForTimeout(300);
+    assert.equal(await box(page), null, 'not with a finger or a pen');
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Off by default: no box, and Alt + click is a tap as always.
+    ({ page, errors } = await watch({}));
+    await page.mouse.move(...(await at(page, 'table')));
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => !!window.__card.shadowRoot.querySelector('.f3d-name-box')), false);
+    await page.keyboard.down('Alt');
+    await page.mouse.click(...(await at(page, 'bed')));
+    await page.keyboard.up('Alt');
+    assert.deepEqual(await page.evaluate(() => window.__moreInfo), ['light.lamp_1']);
+    assert.deepEqual(await page.evaluate(() => window.__copied), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // The preview of the editor shows the names without the option.
+    ({ page, errors } = await watch({}, (page) => page.evaluate(() => (window.__card.preview = true))));
+    await page.mouse.move(...(await at(page, 'table')));
+    await shown(page, 'table');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

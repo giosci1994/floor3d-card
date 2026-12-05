@@ -14,6 +14,10 @@ The button next to an object field turns the preview into a picker: a tap on an 
 - For an **object group**, every tap adds an object or takes it out, until the button is pressed again.
 - For a **camera** of the house, the tap gives the point of the model where it is, and its level.
 
+## The names of the objects
+
+In the preview the mouse pointer shows the name of the object under it, in a small box; **Alt + click** (or the button of the box) copies it, to paste in an `object_id`. See [the name of an object under the mouse](/floor3d-card/model/objects/#the-name-of-an-object-under-the-mouse).
+
 ## Fewer reloads
 
 Home Assistant builds the preview again, model included, at every configuration it gets. The editor sends the configuration one second after the last change, and at once when you leave a field or click anywhere (the Save button included). So typing an entity id loads the preview again once, not at every key, and Home Assistant always has the last configuration.

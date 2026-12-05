@@ -476,6 +476,58 @@ export const cardStyles = css`
     text-align: center;
     pointer-events: none;
   }
+  /* The name of the object under the mouse (object-names.ts). */
+  .f3d-name-box {
+    position: absolute;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    max-width: calc(100% - 8px);
+    padding: 2px 2px 2px 8px;
+    box-sizing: border-box;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.78);
+    color: white;
+    font-size: 12px;
+    line-height: 20px;
+    white-space: nowrap;
+  }
+  .f3d-name-box[hidden] {
+    display: none;
+  }
+  .f3d-name-box.copied {
+    background: var(--success-color, #43a047);
+  }
+  .f3d-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .f3d-name-copy {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  .f3d-name-copy:hover,
+  .f3d-name-copy:focus-visible {
+    background: rgba(255, 255, 255, 0.25);
+    outline: none;
+  }
+  .f3d-name-copy svg {
+    width: 14px;
+    height: 14px;
+    fill: currentColor;
+  }
   .f3d-icon {
     width: 44px;
     height: 44px;

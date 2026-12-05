@@ -129,6 +129,7 @@ See [Wall tablets](/floor3d-card/features/wall-tablets/).
 | --- | --- | --- |
 | `click` | `no` | A tap runs the action of an object; off, a double click does. |
 | `editModeNotifications` | `yes` | In a dashboard in edit mode, a double click shows the name of an object or the camera. |
+| `show_object_names` | `no` | The name of the object under the mouse in a small box; Alt + click copies it. Mouse only. Always on in the preview of the editor. See [Objects](/floor3d-card/model/objects/#the-name-of-an-object-under-the-mouse). |
 | `selectionMode` | `no` | A button to pick objects and list their names, to build groups. |
 | `show_axes` | `no` | Shows the axes of the scene. |
 | `overlay` | `no` | A panel over the model for `action: overlay`. |

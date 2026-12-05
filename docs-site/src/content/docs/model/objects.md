@@ -38,3 +38,13 @@ object_groups:
 In the editor, the objects of a group are picked with a tap each in the preview: see [The preview](/floor3d-card/editor/preview/#pick-in-the-preview). A light entity on a group gets one light in each of its objects; `light.single` gives the whole lamp one light, with fewer shadows.
 
 `selectionMode: yes` adds a button to the card: while it is on, each tap colours an object blue (a second tap takes it back) and the browser console lists the names of the objects picked, to build a group without the editor.
+
+## The name of an object under the mouse
+
+To find the name to write in `object_id`, `show_object_names: yes` (since 2.16.0) shows a small box with the name of the object under the mouse pointer. **Alt + click** on the object, or the button in the box, copies the name; the box says *Copied*. It is for the mouse only: a finger on a touch screen shows nothing, and Alt + click is a tap as always when the option is off.
+
+```yaml
+show_object_names: yes
+```
+
+In the preview of the card editor the names are always shown, whatever the option says. The box is off by default, so a card in a dashboard doesn't show it unless you turn it on; the editor has the switch in the *Interaction* section.

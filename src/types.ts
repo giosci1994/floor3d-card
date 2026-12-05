@@ -71,6 +71,7 @@ export interface Floor3dCardConfig {
   entities: EntityConfig[];
   lock_camera: string;
   click: string;
+  show_object_names?: string; // the name of the object under the mouse in a small box (object-names.ts)
   overlay: string;
   width: number;
   height: number;
