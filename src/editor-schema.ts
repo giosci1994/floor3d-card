@@ -460,6 +460,10 @@ export const typeSchema = (
               num('percentage', { min: 0, max: 100, unit_of_measurement: '%' }),
               objectField('hinge', objects),
               objectField('pane', objects),
+              // A window that also tilts, with a second contact.
+              entity('tilt', ['binary_sensor', 'input_boolean']),
+              num('tilt_degrees', { min: 0, max: 90, unit_of_measurement: '°' }),
+              choice('tilt_direction', ['inner', 'outer'], 'options.direction'),
             ],
           },
         ],
