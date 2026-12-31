@@ -242,7 +242,11 @@
     "model_scale": "Scale of the model",
     "model_rotation": "Rotation of the model",
     "sensor_heading": "Heading sensor",
-    "picture": "Picture"
+    "picture": "Picture",
+    "weather_clouds": "Clouds",
+    "weather_clouds_opacity": "Opacity of the clouds",
+    "weather_clouds_house": "Clouds over the house",
+    "weather_clouds_radius": "How far the clouds go"
   },
   "helpers": {
     "path": "For example /local/floor3d/",
@@ -377,7 +381,11 @@
     "model_scale": "The model is in metres: 100 for a house in centimetres (Sweet Home 3D). Default 1",
     "model_rotation": "For a model whose front doesn’t face +X. Default 0",
     "sensor_heading": "A sensor with the direction in degrees, from x towards y as the X and Y sensors: the model turns to it",
-    "override_picture": "Its address, such as /local/console.png. The first row whose entity is in its state gives the picture, also while the entity of the screen is off"
+    "override_picture": "Its address, such as /local/console.png. The first row whose entity is in its state gives the picture, also while the entity of the screen is off",
+    "weather_clouds": "The layer follows the cloud coverage of the weather entity, and its wind",
+    "weather_clouds_opacity": "Default 0.85",
+    "weather_clouds_house": "What is left of them over the house: 0 none, 1 as elsewhere. Default 0.3",
+    "weather_clouds_radius": "Empty: 6 times the radius of the model"
   },
   "options": {
     "language": {
@@ -523,6 +531,10 @@
       "none": "None",
       "music": "Notes (media player)",
       "air": "Air (climate)"
+    },
+    "weather_clouds": {
+      "puffs": "Puffs around the house",
+      "layer": "A layer over everything, as on a weather map"
     }
   },
   "types": {

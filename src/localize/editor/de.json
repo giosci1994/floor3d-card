@@ -239,7 +239,11 @@
     "model_scale": "Maßstab des Modells",
     "model_rotation": "Drehung des Modells",
     "sensor_heading": "Sensor der Richtung",
-    "picture": "Bild"
+    "picture": "Bild",
+    "weather_clouds": "Wolken",
+    "weather_clouds_opacity": "Deckkraft der Wolken",
+    "weather_clouds_house": "Wolken über dem Haus",
+    "weather_clouds_radius": "Wie weit die Wolken reichen"
   },
   "helpers": {
     "path": "Zum Beispiel /local/floor3d/",
@@ -374,7 +378,11 @@
     "model_scale": "Das Modell ist in Metern: 100 für ein Haus in Zentimetern (Sweet Home 3D). Standard 1",
     "model_rotation": "Für ein Modell, dessen Vorderseite nicht nach +X zeigt. Standard 0",
     "sensor_heading": "Ein Sensor mit der Richtung in Grad, von x nach y wie die Sensoren X und Y: das Modell dreht sich dorthin",
-    "override_picture": "Seine Adresse, etwa /local/console.png. Die erste Zeile, deren Entität in ihrem Zustand ist, gibt das Bild, auch wenn die Entität des Bildschirms aus ist"
+    "override_picture": "Seine Adresse, etwa /local/console.png. Die erste Zeile, deren Entität in ihrem Zustand ist, gibt das Bild, auch wenn die Entität des Bildschirms aus ist",
+    "weather_clouds": "Die Schicht folgt der Bewölkung der Wetter-Entität und ihrem Wind",
+    "weather_clouds_opacity": "Standard 0.85",
+    "weather_clouds_house": "Was davon über dem Haus bleibt: 0 nichts, 1 wie anderswo. Standard 0.3",
+    "weather_clouds_radius": "Leer: das 6-Fache des Modellradius"
   },
   "options": {
     "language": {
@@ -496,6 +504,10 @@
       "none": "Keine",
       "music": "Noten (Mediaplayer)",
       "air": "Luft (Klima)"
+    },
+    "weather_clouds": {
+      "puffs": "Wölkchen rund um das Haus",
+      "layer": "Eine Schicht über allem, wie auf einer Wetterkarte"
     }
   },
   "types": {

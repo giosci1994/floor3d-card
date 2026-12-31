@@ -239,7 +239,11 @@
     "model_scale": "Scala del modello",
     "model_rotation": "Rotazione del modello",
     "sensor_heading": "Sensore della direzione",
-    "picture": "Immagine"
+    "picture": "Immagine",
+    "weather_clouds": "Nuvole",
+    "weather_clouds_opacity": "Opacità delle nuvole",
+    "weather_clouds_house": "Nuvole sopra la casa",
+    "weather_clouds_radius": "Fin dove arrivano le nuvole"
   },
   "helpers": {
     "path": "Per esempio /local/floor3d/",
@@ -374,7 +378,11 @@
     "model_scale": "Il modello è in metri: 100 per una casa in centimetri (Sweet Home 3D). Predefinito 1",
     "model_rotation": "Per un modello il cui davanti non guarda verso +X. Predefinito 0",
     "sensor_heading": "Un sensore con la direzione in gradi, da x verso y come i sensori X e Y: il modello si gira verso di essa",
-    "override_picture": "Il suo indirizzo, per esempio /local/console.png. La prima riga la cui entità è nel suo stato dà l’immagine, anche mentre l’entità dello schermo è spenta"
+    "override_picture": "Il suo indirizzo, per esempio /local/console.png. La prima riga la cui entità è nel suo stato dà l’immagine, anche mentre l’entità dello schermo è spenta",
+    "weather_clouds": "Il manto segue la copertura nuvolosa dell'entità meteo e il suo vento",
+    "weather_clouds_opacity": "Predefinita 0.85",
+    "weather_clouds_house": "Quanto ne resta sopra la casa: 0 niente, 1 come altrove. Predefinito 0.3",
+    "weather_clouds_radius": "Vuoto: 6 volte il raggio del modello"
   },
   "options": {
     "language": {
@@ -496,6 +504,10 @@
       "none": "Nessuna",
       "music": "Note (media player)",
       "air": "Aria (climate)"
+    },
+    "weather_clouds": {
+      "puffs": "Sbuffi attorno alla casa",
+      "layer": "Un manto sopra tutto, come in una mappa meteo"
     }
   },
   "types": {

@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { html, TemplateResult } from 'lit';
 import { switchOn } from './config';
+import { CloudLayer } from './cloud-layer';
 import type { HomeAssistant } from './ha';
 import {
   FLASH_SECONDS,
@@ -127,6 +128,8 @@ export class WeatherEffects {
   private _strikeStart = -1000000;
   private _flash = 0;
   private _texture?: THREE.Texture;
+  private _layer?: CloudLayer; // weather_clouds: layer, in place of the puffs
+  private _cover = 0;
 
   constructor(private host: WeatherEffectsHost) {}
 
@@ -136,13 +139,14 @@ export class WeatherEffects {
 
   // The effects are drawing something that moves: the animation loop has to run.
   public get running(): boolean {
-    return !!this._group && hasLook(this._look);
+    return !!this._group && (hasLook(this._look) || (!!this._layer && this._cover > 0));
   }
 
   // The model is loaded again: the scene is a new one.
   public reset(): void {
     this._group = this._rain = this._snow = this._clouds = this._bolt = undefined;
-    this._texture = undefined;
+    this._texture = this._layer = undefined;
+    this._cover = 0;
     this._look = NO_LOOK;
     this._key = undefined;
   }
@@ -180,6 +184,29 @@ export class WeatherEffects {
       child.frustumCulled = false; // they move all over the ring
       child.renderOrder = 5; // after the glass of the windows and the ground
     });
+    if (this.host.config.weather_clouds === 'layer') {
+      const centre = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      this._layer = new CloudLayer({
+        radius,
+        floor: this._floor,
+        centre,
+        half: { x: size.x / 2, z: size.z / 2 },
+        reach: this.host.num(this.host.config.weather_clouds_radius, 6 * radius),
+        opacity: clamp(this.host.num(this.host.config.weather_clouds_opacity, 0.85), 0, 1),
+        clear: clamp(this.host.num(this.host.config.weather_clouds_house, 0.3), 0, 1),
+      });
+      group.add(this._layer.group);
+      // From over the clouds the rain and the snow, which are only around the house, are not seen.
+      for (const fall of [this._rain, this._snow]) {
+        const material = fall.material as THREE.LineBasicMaterial | THREE.PointsMaterial;
+        const full = material.opacity;
+        fall.onBeforeRender = (_renderer, _scene, camera) => {
+          const up = (camera.position.y - this._floor) / radius;
+          material.opacity = full * (1 - THREE.MathUtils.smoothstep(up, 2.6, 4));
+        };
+      }
+    }
     this.host.scene.add(group);
     this._group = group;
     this.update(true);
@@ -335,18 +362,47 @@ export class WeatherEffects {
     const light = isNaN(elevation)
       ? 1
       : Math.round((0.3 + 0.7 * THREE.MathUtils.smoothstep(elevation, -3, 8)) * 20) / 20;
-    const key = [look === NO_LOOK ? '' : entity.state, wind.x.toFixed(3), wind.z.toFixed(3), wind.strength, light].join(
-      '|',
-    );
+    // The part of the sky under the clouds: what the entity says, or else what its condition means.
+    const said = Number(attributes.cloud_coverage);
+    const cover =
+      !this._layer || off || !entity
+        ? 0
+        : attributes.cloud_coverage == null || isNaN(said)
+          ? entity.state === 'partlycloudy'
+            ? 0.45
+            : clamp(look.clouds, 0, 1)
+          : Math.round(clamp(said, 0, 100)) / 100;
+    const azimuth = sun ? Number(sun.attributes.azimuth) : NaN;
+    const key = [
+      look === NO_LOOK ? '' : entity.state,
+      cover,
+      isNaN(azimuth) ? '' : Math.round(azimuth / 5),
+      wind.x.toFixed(3),
+      wind.z.toFixed(3),
+      wind.strength,
+      light,
+    ].join('|');
     if (!force && key === this._key) return;
     this._key = key;
-    const before = hasLook(this._look);
+    const before = this.running;
+    this._cover = cover;
     this._look = look;
     this._wind = wind;
     this._light = light;
     this._apply();
+    if (this._layer) {
+      let side: THREE.Vector2 | undefined;
+      if (!isNaN(azimuth)) {
+        const nx = this.host.num(north && north.x, 0);
+        const nz = this.host.num(north && north.z, -1);
+        const l = Math.hypot(nx, nz) || 1;
+        const a = (azimuth * Math.PI) / 180;
+        side = new THREE.Vector2((nx * Math.cos(a) - nz * Math.sin(a)) / l, (nz * Math.cos(a) + nx * Math.sin(a)) / l);
+      }
+      this._layer.look(cover, light, look.rain > 0 || look.snow > 0 || look.lightning, wind, side);
+    }
     // A look that begins or ends starts or stops the animation loop; whatever is on show is drawn.
-    if (before || hasLook(look)) this.host.animate();
+    if (before || this.running) this.host.animate();
     this.host.scheduleRender();
   }
 
@@ -356,7 +412,7 @@ export class WeatherEffects {
     const light = this._light;
     this._rainActive = Math.ceil((this._rainState.length / 4) * look.rain);
     this._snowActive = Math.ceil((this._snowPos.length / 3) * look.snow);
-    this._cloudsActive = Math.ceil((this._cloudCentre.length / 3) * look.clouds);
+    this._cloudsActive = this._layer ? 0 : Math.ceil((this._cloudCentre.length / 3) * look.clouds);
     this._rain.visible = this._rainActive > 0;
     this._rain.geometry.setDrawRange(0, this._rainActive * 2);
     this._snow.visible = this._snowActive > 0;
@@ -393,6 +449,7 @@ export class WeatherEffects {
     if (this._rainActive > 0) this._stepRain(dt);
     if (this._snowActive > 0) this._stepSnow(dt, now / 1000);
     this._stepLightning(now);
+    if (this._layer && this._cover > 0) this._layer.step(dt, this._flash);
     if (this._cloudsActive > 0) {
       this._moveClouds(dt);
       this._tintClouds();

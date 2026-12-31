@@ -195,7 +195,7 @@ export const SECTIONS: Section[] = [
     // Boxes in the corners of the card (boxes.ts and the weather).
     key: 'boxes',
     icon: 'mdi:card-text-outline',
-    content: () => [
+    content: (config) => [
       'weather',
       [
         row(show('weather_show'), corners('weather_position')),
@@ -205,6 +205,18 @@ export const SECTIONS: Section[] = [
           num('weather_count', { min: 0, max: 12, step: 1 }),
         ),
         row(bool('weather_effects'), num('weather_density', { min: 0.1, max: 3, step: 0.1 })),
+        ...(config.weather_effects === 'yes' || config.weather_effects === true
+          ? [choice('weather_clouds', ['puffs', 'layer'])]
+          : []),
+        ...((config.weather_effects === 'yes' || config.weather_effects === true) && config.weather_clouds === 'layer'
+          ? [
+              row(
+                num('weather_clouds_opacity', { min: 0, max: 1, step: 0.05 }),
+                num('weather_clouds_house', { min: 0, max: 1, step: 0.05 }),
+              ),
+              num('weather_clouds_radius', { min: 0, unit_of_measurement: 'cm' }),
+            ]
+          : []),
       ],
       'status',
       [row(bool('status_show'), corners('status_position'))],

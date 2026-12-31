@@ -7481,3 +7481,164 @@ test(
     await page.close();
   },
 );
+
+// --- The clouds as a layer (weather_clouds: layer, 2.17.0) -----------------------------------------
+
+const layerHouse = (extra = {}) => weatherHouse({ weather_clouds: 'layer', ...extra });
+const layerLook = (page) =>
+  page.evaluate(() => {
+    const fx = window.__card._weatherFx;
+    const layer = fx._layer;
+    return {
+      layer: !!layer && layer.group.visible,
+      cover: layer && layer._uniforms.uCover.value,
+      puffs: fx._cloudsActive,
+      running: fx.running,
+      drift: layer && layer._drift.toArray(),
+    };
+  });
+
+test(
+  'weather_clouds: layer covers what cloud_coverage says, or the condition, in place of the puffs; without it nothing changes',
+  { timeout: TIMEOUT },
+  async () => {
+    // The default: the puffs, and no layer in the scene.
+    let { page, errors } = await open(weatherHouse(), weatherStates('cloudy', { cloud_coverage: 80 }));
+    assert.equal(await page.evaluate(() => !!window.__card._scene.getObjectByName('f3d_weather_layer')), false);
+    assert.ok((await layerLook(page)).puffs > 0, 'the puffs');
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    ({ page, errors } = await open(layerHouse(), weatherStates('cloudy', { cloud_coverage: 80 })));
+    let look = await layerLook(page);
+    assert.equal(look.layer, true);
+    assert.equal(look.cover, 0.8);
+    assert.equal(look.puffs, 0, 'no puffs with the layer');
+    // It drifts with the wind.
+    await setWeather(page, 'cloudy', { wind_bearing: 270, wind_speed: 40 });
+    const { drift } = await layerLook(page);
+    await until(page, (x) => Math.abs(window.__card._weatherFx._layer._drift.x - x) > 0.001, drift[0], 'it drifts');
+    // The coverage counts also with a condition that draws nothing; without it the condition does.
+    await setWeather(page, 'sunny', { cloud_coverage: 25 });
+    look = await layerLook(page);
+    assert.deepEqual([look.layer, look.cover, look.running], [true, 0.25, true]);
+    await setWeather(page, 'partlycloudy', { cloud_coverage: null });
+    assert.equal((await layerLook(page)).cover, 0.45);
+    // A clear sky: no layer, and the loop stops.
+    await setWeather(page, 'sunny', { cloud_coverage: 0 });
+    look = await layerLook(page);
+    assert.deepEqual([look.layer, look.running], [false, false]);
+    await still(page, 'the loop stops with a clear sky');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'weather_clouds: layer shows from above beside the house and is thin over it; a tap goes through it; a new scene frees its texture',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = layerHouse({
+      click: 'yes',
+      backgroundColor: '#000000',
+      camera_position: { x: 0, y: 5000, z: 10 },
+      weather_clouds_house: 0,
+      entities: lamps(1),
+    });
+    const { page, errors } = await open(config, weatherStates('cloudy', { cloud_coverage: 100 }));
+    // How much the picture changes with the layer, in the middle of the house and beside it.
+    const change = await page.evaluate(() => {
+      const card = window.__card;
+      const canvas = card._renderer.domElement;
+      const layer = card._weatherFx._layer;
+      const read = () => {
+        card._render();
+        const copy = document.createElement('canvas');
+        [copy.width, copy.height] = [canvas.width, canvas.height];
+        const ctx = copy.getContext('2d');
+        ctx.drawImage(canvas, 0, 0);
+        const mean = (x, y) => {
+          const d = ctx.getImageData(x * copy.width - 10, y * copy.height - 10, 20, 20).data;
+          return d.reduce((sum, n, i) => (i % 4 === 3 ? sum : sum + n), 0) / (d.length * 0.75);
+        };
+        return { house: mean(0.5, 0.5), beside: mean(0.1, 0.5) };
+      };
+      layer.group.visible = false;
+      const without = read();
+      layer.group.visible = true;
+      const withIt = read();
+      return { house: Math.abs(withIt.house - without.house), beside: withIt.beside - without.beside };
+    });
+    assert.ok(change.beside > 20, 'the clouds beside the house: ' + JSON.stringify(change));
+    assert.ok(change.house < 3, 'none over it with weather_clouds_house: 0: ' + JSON.stringify(change));
+
+    await page.mouse.click(...(await projected(page, [345, 255, 455])));
+    assert.deepEqual(
+      await page.evaluate(() => window.__calls.map((c) => c[2].entity_id)),
+      ['light.lamp_1'],
+      'the tap goes through the clouds',
+    );
+
+    await page.evaluate(() => {
+      window.__freed = 0;
+      window.__old = window.__card._weatherFx._layer;
+      window.__old._uniforms.uNoise.value.addEventListener('dispose', () => window.__freed++);
+      window.__card.rerender();
+    });
+    await until(
+      page,
+      () =>
+        window.__card._modelready &&
+        window.__card._weatherFx._layer &&
+        window.__card._weatherFx._layer !== window.__old,
+      null,
+      'the card is built again',
+      120000,
+    );
+    assert.equal(await page.evaluate(() => window.__freed), 1, 'the texture of the old layer is freed');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: weather_clouds shows with weather_effects, and the options of the layer with layer',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(weatherHouse(), weatherStates('sunny'));
+    const fieldsWith = (extra) =>
+      page.evaluate(async (extra) => {
+        const card = window.__card;
+        const ed = await card.constructor.getConfigElement();
+        ed.hass = window.__hass();
+        ed.setConfig({ ...JSON.parse(JSON.stringify(card._config)), ...extra });
+        document.body.append(ed);
+        await new Promise((r) => setTimeout(r, 200));
+        ed._mode = 'ready';
+        ed._expanded = ['boxes'];
+        await ed.updateComplete;
+        const fields = {};
+        for (const form of ed.shadowRoot.querySelectorAll('ha-form')) {
+          const walk = (s) =>
+            s.forEach((x) => {
+              if (x.schema) walk(x.schema);
+              else if (/^weather_clouds/.test(x.name))
+                fields[x.name] = [form.computeLabel(x), form.data?.[x.name], !!form.computeHelper(x)];
+            });
+          walk(form.schema);
+        }
+        ed.remove();
+        return fields;
+      }, extra);
+    assert.deepEqual(await fieldsWith({ weather_effects: 'no' }), {});
+    assert.deepEqual(await fieldsWith({}), { weather_clouds: ['Clouds', 'puffs', true] });
+    assert.deepEqual(await fieldsWith({ weather_clouds: 'layer', weather_clouds_house: 0.5 }), {
+      weather_clouds: ['Clouds', 'layer', true],
+      weather_clouds_opacity: ['Opacity of the clouds', 0.85, true],
+      weather_clouds_house: ['Clouds over the house', 0.5, true],
+      weather_clouds_radius: ['How far the clouds go', undefined, true],
+    });
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

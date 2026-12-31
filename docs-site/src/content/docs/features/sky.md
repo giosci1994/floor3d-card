@@ -70,6 +70,17 @@ weather_density: 1.5
 | --- | --- | --- |
 | `weather_effects` | `no` | `yes`: rain, snow, clouds and lightning around the house, from the `weather` entity. |
 | `weather_density` | `1` | How many drops, flakes and clouds: `0.5` half as many, `2` twice as many (from `0.1` to `3`). |
+| `weather_clouds` | `puffs` | `layer`: one layer of clouds over everything, in place of the puffs. See below. |
+
+#### Clouds as a layer
+
+With `weather_clouds: layer` (since 2.17.0) the clouds are one layer over the house and what is around it, as on a weather map seen from above. It is made for a model with its surroundings, seen from far. How much of the sky it covers comes from `cloud_coverage` of the weather entity, also with a condition that has no clouds, or from the condition when the entity doesn't say it. It drifts with the wind, thins out over the house and when the camera comes near, and with the camera near the ground it goes up in the sky. Rain and snow stay around the house, and fade out when the camera is over the clouds.
+
+| Option | Default | |
+| --- | --- | --- |
+| `weather_clouds_opacity` | `0.85` | From `0` to `1`. |
+| `weather_clouds_house` | `0.3` | What is left of the clouds over the house: `0` none, `1` as elsewhere. |
+| `weather_clouds_radius` | 6 times the radius of the model | How far the clouds go, in cm. |
 
 A **button** next to the menus (a cloud with rain) turns the effects off and on again on this device, and is remembered there, as the folded boxes are. The effects don't change the lights or the sky background, and a tap goes through them to the model. In `kiosk: yes` the button is hidden and the effects stay.
 

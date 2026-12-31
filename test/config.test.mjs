@@ -547,3 +547,18 @@ test('camera: its distances written as numbers, camera_pan: screen left out, gro
   assert.ok(!('camera_pan' in c), 'the default');
   assert.equal(cleanConfig({ camera_pan: 'ground', entities: [] }).camera_pan, 'ground');
 });
+
+test('weather_clouds: puffs and the defaults of the layer left out, its numbers written as numbers', () => {
+  const c = cleanConfig({
+    weather_clouds: 'layer',
+    weather_clouds_radius: '9000',
+    weather_clouds_opacity: '0.85',
+    weather_clouds_house: '0.5',
+    entities: [],
+  });
+  assert.equal(c.weather_clouds, 'layer');
+  assert.equal(c.weather_clouds_radius, 9000);
+  assert.ok(!('weather_clouds_opacity' in c), 'the default');
+  assert.equal(c.weather_clouds_house, 0.5);
+  assert.ok(!('weather_clouds' in cleanConfig({ weather_clouds: 'puffs', entities: [] })));
+});

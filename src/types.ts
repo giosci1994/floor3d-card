@@ -25,6 +25,10 @@ export interface Floor3dCardConfig {
   // *_show: no hides a box and keeps its settings; status_show: yes shows what is on or open.
   weather_show?: string | boolean;
   weather_effects?: string | boolean; // rain, snow, clouds, lightning and wind around the house (weather-effects.ts)
+  weather_clouds?: string; // puffs (around the house, the default) or layer (one sheet over everything)
+  weather_clouds_radius?: number | string; // layer: how far it goes
+  weather_clouds_opacity?: number | string; // layer: 0.85 by default
+  weather_clouds_house?: number | string; // layer: what is left of it over the house, 0.3 by default
   weather_density?: number | string; // how many drops, flakes and clouds, 1 by default
   status_show?: string | boolean;
   energy_show?: string | boolean;
