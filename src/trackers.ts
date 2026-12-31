@@ -18,6 +18,7 @@ interface TrackerView {
   opacity: number; // 0..1, fades towards present ? 1 : 0
   label?: THREE.Sprite;
   labelText?: string;
+  reach?: number; // tracker.model: how far from the tracker its model goes
   height: number; // where the label goes, under size * 2.8: the head of the pin, the top of a model
   pivot: THREE.Group; // turns with sensor_heading (the pin, or the model)
   yaw: number; // rotation.y of the pivot now, and the one it turns to
@@ -47,6 +48,11 @@ export class Trackers {
     show: (entity, i) => this._update(entity, i),
     refresh: (entity, i) => this._refresh(entity, i),
   };
+
+  // How far the widest model of a tracker goes (the quarter around the house): the camera sees at least that.
+  public get reach(): number {
+    return this._views.reduce((most, tv) => Math.max(most, (tv && tv.reach) || 0), 0); // the list has holes
+  }
 
   // The model is loaded again: its trackers are made again.
   public reset(): void {
@@ -170,6 +176,7 @@ export class Trackers {
     const box = new THREE.Box3().setFromObject(model);
     if (box.isEmpty()) throw new Error('the model is empty');
     const centre = box.getCenter(new THREE.Vector3());
+    tv.reach = box.getSize(new THREE.Vector3()).length() / 2;
     model.position.sub(new THREE.Vector3(centre.x, box.min.y, centre.z));
     const turned = new THREE.Group();
     turned.rotation.y = (-this.host.num(tracker.model_rotation, 0) * Math.PI) / 180;

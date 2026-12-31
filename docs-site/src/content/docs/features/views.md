@@ -18,6 +18,18 @@ camera_target: { x: 0, y: 0, z: 0 }
 
 `lock_camera: yes` stops the zoom and the rotation of the camera.
 
+## How near and how far
+
+The camera stops before it is so near that nothing seems to move any more, and before the model is a dot (since 2.17.0). The limits come from the size of the model, and the initial view and the [views](#views) are always within them. Two options set others:
+
+| Option | Default | |
+| --- | --- | --- |
+| `camera_min_distance` | a tenth of the radius of the model | How near the camera goes to the point it looks at, in cm. |
+| `camera_max_distance` | 14 times the radius of the model | How far it goes from it, in cm. |
+| `camera_pan` | `screen` | Where two fingers (or the right button of the mouse) move the view: `screen` up, down and sideways on the screen, `ground` along the ground, never under it or up in the sky. |
+
+On a phone a lamp is a few pixels wide: with `click: yes`, a tap within 24 pixels of a lamp (8 with a mouse) is for that lamp, when what is under the finger has no tap of its own and no wall hides the lamp. A finger that begins on the icon of a camera or of a marker and moves on turns the view.
+
 ## Views
 
 `zoom_areas` are views of the model, in the **Views** menu at the top right: the camera flies there, and back to the initial view. `hideZoomMenu: yes` shows a row of buttons instead of the menu.

@@ -27,6 +27,9 @@
     "hideZoomMenu": "Buttons instead of the Views menu",
     "hideLevelsMenu": "Hide the levels menu",
     "initialLevel": "Initial level",
+    "camera_min_distance": "Nearest zoom",
+    "camera_max_distance": "Farthest zoom",
+    "camera_pan": "Moving the view (two fingers, right button)",
     "globalLightPower": "Light following the camera",
     "light_power": "Lamp power",
     "exposure": "Exposure",
@@ -289,6 +292,9 @@
     "text": "A text, where $entity is the state, or a template [[[ ]]] as entity_template. Empty: the state and its unit",
     "url_zoom": "A parameter name, e.g. area: ?area=kitchen shows the view kitchen",
     "initialLevel": "Shown when the card opens and with the initial view. Empty: all the levels",
+    "camera_min_distance": "How near the camera goes to the point it looks at. Empty: from the size of the model",
+    "camera_max_distance": "How far the camera goes. Empty: 14 times the radius of the model",
+    "camera_pan": "Along the ground the view never goes under it or up in the sky",
     "level": "The view shows only this level. Empty: all the levels",
     "object_id_entity": "An object, a <group>, or a name with * for all the objects it matches (Lamp_*)",
     "language": "Of the card and of this editor",
@@ -498,6 +504,10 @@
     "mapping": {
       "flat": "Flat on the largest face",
       "model": "Mapping of the model"
+    },
+    "camera_pan": {
+      "screen": "Up, down and sideways on the screen",
+      "ground": "Along the ground"
     },
     "walls": {
       "none": "Whole",

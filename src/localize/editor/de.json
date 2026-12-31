@@ -24,6 +24,9 @@
     "hideZoomMenu": "Schaltflächen statt Ansichten-Menü",
     "hideLevelsMenu": "Etagenmenü ausblenden",
     "initialLevel": "Startetage",
+    "camera_min_distance": "Nächster Zoom",
+    "camera_max_distance": "Weitester Zoom",
+    "camera_pan": "Ansicht verschieben (zwei Finger, rechte Taste)",
     "globalLightPower": "Licht, das der Kamera folgt",
     "light_power": "Lampenleistung",
     "exposure": "Belichtung",
@@ -286,6 +289,9 @@
     "text": "Ein Text, in dem $entity der Zustand ist, oder ein Template [[[ ]]] wie entity_template. Leer: der Zustand mit seiner Einheit",
     "url_zoom": "Ein Parametername, z. B. area: ?area=kueche zeigt die Ansicht kueche",
     "initialLevel": "Gezeigt beim Öffnen der Karte und mit der Startansicht. Leer: alle Etagen",
+    "camera_min_distance": "Wie nah die Kamera an den Punkt kommt, den sie ansieht. Leer: nach der Größe des Modells",
+    "camera_max_distance": "Wie weit sich die Kamera entfernt. Leer: das 14-Fache des Modellradius",
+    "camera_pan": "Entlang des Bodens geht die Ansicht nie unter ihn oder in den Himmel",
     "level": "Die Ansicht zeigt nur diese Etage. Leer: alle Etagen",
     "object_id_entity": "Ein Objekt, eine <Gruppe> oder ein Name mit * für alle passenden Objekte (Lampe_*)",
     "language": "Der Karte und dieses Editors",
@@ -471,6 +477,10 @@
     "mapping": {
       "flat": "Flach auf der größten Fläche",
       "model": "Abbildung des Modells"
+    },
+    "camera_pan": {
+      "screen": "Auf dem Bildschirm nach oben, unten und zur Seite",
+      "ground": "Entlang des Bodens"
     },
     "walls": {
       "none": "Ganz",

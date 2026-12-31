@@ -539,3 +539,11 @@ test('wall tablet: kiosk, its seconds and the quality written as the card reads 
   assert.equal(off.quality, 'auto');
   assert.equal(off.kiosk_idle, 0, 'never back: kept');
 });
+
+test('camera: its distances written as numbers, camera_pan: screen left out, ground kept', () => {
+  const c = cleanConfig({ camera_min_distance: '80', camera_max_distance: '9000', camera_pan: 'screen', entities: [] });
+  assert.equal(c.camera_min_distance, 80);
+  assert.equal(c.camera_max_distance, 9000);
+  assert.ok(!('camera_pan' in c), 'the default');
+  assert.equal(cleanConfig({ camera_pan: 'ground', entities: [] }).camera_pan, 'ground');
+});

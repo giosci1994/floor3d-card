@@ -47,6 +47,8 @@ import { Object3D } from 'three';
 const LIGHT_ANIMATION_FRAME_MS = 33; // only trackers or the shower moving: at most 30 frames per second
 const MOVING_SHADOW_MS = 300; // shadows of a moving door: redrawn at most this often, and at the end
 const DOUBLE_TAP_MS = 250; // an object with a double_tap_action waits this long for a second tap
+const TAP_RADIUS = { touch: 24, mouse: 8 }; // pixels around a lamp where a tap is still for it (_nearLight)
+const LAMP_BEHIND = 60; // centimetres: a lamp this little behind something (a cupboard, a shade) still takes the tap
 const FRAME_SLACK_MS = 4; // max_fps: a frame this much earlier than its time still counts (see _animationLoop)
 const CONTEXT_WAIT_MS = 3000; // a lost WebGL context that doesn't come back by itself: the card is built again after this
 const CONTEXT_REBUILDS = 3; // at most this many rebuilds after a lost context...
@@ -61,6 +63,8 @@ function opaqueHit(hit: THREE.Intersection, glass = false): boolean {
   if (glass) return true;
   const material = (hit.object as THREE.Mesh).material;
   const m = Array.isArray(material) ? material[hit.face ? hit.face.materialIndex : 0] : material;
+  // The part of a wall or of a cover that is cut away (walls: low, a sliding cover) doesn't stop a tap.
+  if (m && m.clippingPlanes && m.clippingPlanes.some((plane) => plane.distanceToPoint(hit.point) < 0)) return false;
   return !(m && m.transparent && m.opacity < 0.5);
 }
 
@@ -69,6 +73,9 @@ function opaqueHit(hit: THREE.Intersection, glass = false): boolean {
 // no longer breaks the template or runs as code. The eval inside gives back the value of the last
 // statement, as in `if ($entity > 25) { "hot" } else { "cool" }`.
 const runTemplate = new Function('$entity', '$f3dState', '$f3dCode', 'return eval($f3dCode);');
+
+// The types with a tap of their own (_defaultaction): a tap on one of them is not for a lamp nearby.
+const TAPPED_TYPES = ['light', 'gesture', 'camera', 'climate', 'alarm'];
 
 const TONE_MAPPINGS: { [name: string]: THREE.ToneMapping } = {
   neutral: THREE.NeutralToneMapping,
@@ -231,6 +238,8 @@ export class Floor3dCard extends LitElement {
   private _textureUnits?: { units: number; material: string };
   private _modelCenter?: THREE.Vector3;
   private _modelRadius?: number;
+  private _tapRadius = TAP_RADIUS.touch;
+  private _iconPresses = new Map<number, { x: number; y: number }>(); // fingers that began on an icon
   private _colorDeps?: HassEntity[];
   private _glows: string[] = []; // type3d: color: the light colour each entity shows (see _lightGlow)
   private _alarmPulse = false; // alarm triggered with something open: the openings blink
@@ -701,6 +710,7 @@ export class Floor3dCard extends LitElement {
 
   private _render(): void {
     //render the model
+    this._updateNearPlane(); // also when what is around the house has just been loaded
     this._env.aimTorch();
     this._renderer.render(this._scene, this._camera);
     this._cameras.placePins();
@@ -728,6 +738,8 @@ export class Floor3dCard extends LitElement {
 
   private _addInputListeners(): void {
     const el = this._content;
+    el.addEventListener('pointerdown', this._iconPressListener, true);
+    el.addEventListener('pointermove', this._iconDragListener, true);
     el.addEventListener('pointerdown', this._pointerDownListener);
     el.addEventListener('pointermove', this._pointerMoveListener);
     el.addEventListener('pointerleave', this._pointerLeaveListener);
@@ -743,6 +755,8 @@ export class Floor3dCard extends LitElement {
   private _removeInputListeners(): void {
     const el = this._content;
     if (!el) return;
+    el.removeEventListener('pointerdown', this._iconPressListener, true);
+    el.removeEventListener('pointermove', this._iconDragListener, true);
     el.removeEventListener('pointerdown', this._pointerDownListener);
     el.removeEventListener('pointermove', this._pointerMoveListener);
     el.removeEventListener('pointerleave', this._pointerLeaveListener);
@@ -755,6 +769,32 @@ export class Floor3dCard extends LitElement {
     this._clearPendingTap();
   }
 
+  // The icons of the cameras and the markers are over the model, from far away in the middle of it: a tap is
+  // for the icon, but a finger that moves on is for the view, as anywhere else. The camera controls take it
+  // from there, and the canvas captures the pointer, so the icon gets no click.
+  private _iconPressListener = (e: PointerEvent): void => {
+    const icon = (e.target as Element)?.closest?.('.f3d-pin, .f3d-marker');
+    if (icon) this._iconPresses.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    else this._iconPresses.delete(e.pointerId);
+  };
+
+  private _iconDragListener = (e: PointerEvent): void => {
+    const start = this._iconPresses.get(e.pointerId);
+    if (!start) return;
+    if (!e.buttons)
+      this._iconPresses.delete(e.pointerId); // let go meanwhile
+    else if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+      this._iconPresses.delete(e.pointerId);
+      const { pointerId, pointerType, isPrimary, clientX, clientY, buttons, ctrlKey, metaKey, shiftKey } = e;
+      const press = { pointerId, pointerType, isPrimary, clientX, clientY, buttons, ctrlKey, metaKey, shiftKey };
+      // The controls capture only the first finger: without this the end of a second one, cancelled by the
+      // system, would go to the icon, and the controls would wait for it for ever.
+      this._renderer.domElement.setPointerCapture(pointerId);
+      // Not bubbling: for the card it is not the beginning of a tap.
+      this._renderer.domElement.dispatchEvent(new PointerEvent('pointerdown', { ...press, button: 0 }));
+    }
+  };
+
   // Touch and mouse alike: a press that neither moves nor lasts is a tap, one held still is a long
   // press, anything else (rotating, panning, pinching) belongs to the camera controls.
   private _onPointerDown(e: PointerEvent): void {
@@ -762,6 +802,7 @@ export class Floor3dCard extends LitElement {
     // show_object_names: Alt + click copies the name of the object, and is not a tap on it.
     if (this._names.altClick(e)) return;
     if (!e.isPrimary || (e.pointerType == 'mouse' && e.button != 0)) return;
+    this._tapRadius = e.pointerType == 'mouse' ? TAP_RADIUS.mouse : TAP_RADIUS.touch;
     this._tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), long: false };
     this._longpressTimeout = setTimeout(() => this._onLongPress(), 550);
   }
@@ -787,11 +828,73 @@ export class Floor3dCard extends LitElement {
       return;
     }
     if (tap.long || performance.now() - tap.t >= 500) return;
-    const intersects = this._getintersect(tap.x, tap.y);
+    const intersects = this._nearLight(this._getintersect(tap.x, tap.y), tap.x, tap.y);
     const entity = this._entityAt(intersects);
     // With click: yes, an object with a tap_action or a double_tap_action runs its own taps.
     if (entity && this._hasOwnTap(entity)) this._ownTap(entity, intersects);
     else if (this._config.click == 'yes' || this._selectionModeEnabled) this._firEvent(intersects);
+  }
+
+  // A lamp is a few pixels wide on a phone: a tap that is not on an object that answers to it goes to the
+  // nearest lamp within the size of a finger, unless something nearer to the camera hides that lamp.
+  private _nearLight(intersects: THREE.Intersection[], x: number, y: number): THREE.Intersection[] {
+    if (this._config.click != 'yes' || this._selectionModeEnabled || !this._camera) return intersects;
+    const direct = this._entityAt(intersects);
+    if (direct && (TAPPED_TYPES.includes(direct.type3d) || this._hasOwnTap(direct))) return intersects;
+    const rect = this._renderer.domElement.getBoundingClientRect();
+    const v = new THREE.Vector3();
+    const found: { object: THREE.Object3D; point: THREE.Vector3; px: number }[] = [];
+    this._config.entities.forEach((entity, i) => {
+      if (entity.type3d != 'light' || !this._object_ids[i]) return;
+      this._object_ids[i].objects.forEach(({ object_id }) => {
+        const object = this._raycasting.find((o) => o.name === object_id) as THREE.Mesh;
+        for (let o: THREE.Object3D = object; o; o = o.parent) if (!o.visible) return;
+        const shape = object && object.geometry && object.geometry.attributes.position;
+        if (!shape) return;
+        // The point of the edges of its shape nearest to the tap on the screen. Its box would not do: that of
+        // a chandelier close to the camera holds half the screen; nor its corners: a strip has them only at its ends.
+        let best: { point: THREE.Vector3; px: number } | undefined;
+        const index = object.geometry.index;
+        const count = index ? index.count : shape.count;
+        const every = 3 * Math.max(1, Math.floor(count / 3 / 1000));
+        for (let k = 0; k + 2 < count; k += every) {
+          const corners = [k, k + 1, k + 2].map((n) => {
+            const at = new THREE.Vector3().fromBufferAttribute(shape, index ? index.getX(n) : n);
+            const p = v.copy(at.applyMatrix4(object.matrixWorld)).applyMatrix4(this._camera.matrixWorldInverse);
+            // Not behind the camera: z once projected doesn't tell, with a reversed depth buffer.
+            const seen = p.z < -this._camera.near;
+            p.applyMatrix4(this._camera.projectionMatrix);
+            return {
+              at,
+              seen,
+              x: ((p.x + 1) / 2) * rect.width + rect.left,
+              y: ((1 - p.y) / 2) * rect.height + rect.top,
+            };
+          });
+          if (corners.some((c) => !c.seen)) continue;
+          corners.forEach((a, n) => {
+            const b = corners[(n + 1) % 3];
+            const [dx, dy] = [b.x - a.x, b.y - a.y];
+            const t = THREE.MathUtils.clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+            const px = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
+            if (px <= this._tapRadius && (!best || px < best.px)) best = { point: a.at.clone().lerp(b.at, t), px };
+          });
+        }
+        if (best) found.push({ object, ...best });
+      });
+    });
+    found.sort((a, b) => a.px - b.px);
+    for (const { object, point } of found) {
+      const p = point.clone().project(this._camera);
+      const first = this._getintersect(
+        rect.left + ((p.x + 1) / 2) * rect.width,
+        rect.top + ((1 - p.y) / 2) * rect.height,
+      )[0];
+      const distance = point.distanceTo(this._camera.position);
+      if (first && first.object !== object && first.distance < distance - LAMP_BEHIND) continue; // hidden: a wall, a roof
+      return [{ object, distance, point } as THREE.Intersection, ...intersects];
+    }
+    return intersects;
   }
 
   // The entity of the first object under the tap, unless the editor is selecting objects.
@@ -865,7 +968,8 @@ export class Floor3dCard extends LitElement {
     this._longpressTimeout = null;
     if (!this._tap || this._pickMode) return;
     this._tap.long = true;
-    this._longPressEvent(this._getintersect(this._tap.x, this._tap.y));
+    const { x, y } = this._tap;
+    this._longPressEvent(this._nearLight(this._getintersect(x, y), x, y));
   }
 
   private _cancelTap(): void {
@@ -1781,14 +1885,17 @@ export class Floor3dCard extends LitElement {
       );
 
       this._controls.maxPolarAngle = (0.85 * Math.PI) / 2;
+      // camera_pan: ground. Two fingers move the view along the ground, never under it or up in the sky.
+      if (this._config.camera_pan === 'ground') this._controls.screenSpacePanning = false;
       this._controls.addEventListener('change', this._changeListener);
       this._controls.addEventListener('start', this._controlsStartListener);
 
       this._setLookAt();
 
       this._controls.update();
-      this._updateNearPlane();
       this._computeModelBounds();
+      this._limitCamera();
+      this._updateNearPlane();
 
       if (this._config.lock_camera == 'yes') {
         this._controls.enabled = false;
@@ -2868,13 +2975,49 @@ export class Floor3dCard extends LitElement {
     this._modelRadius = Math.max(sphere.radius, 100);
   }
 
+  // How near and how far the camera goes. Without limits a few pinches took it a centimetre from its target,
+  // where nothing moves any more, or kilometres away, where nothing is drawn. The views of the
+  // configuration are always within the limits.
+  private _limitCamera(): void {
+    const r = this._modelRadius;
+    const at = (p: any): THREE.Vector3 | undefined => (p ? new THREE.Vector3(+p.x, +p.y, +p.z) : undefined);
+    const views = [
+      [at(this._config.camera_position), at(this._config.camera_target)],
+      ...(this._config.zoom_areas || []).map((z: any) => [at(z.camera_position), at(z.camera_target)]),
+    ].filter(([position, target]) => position && target);
+    // The views of an object have a distance instead (500 by default, see _manageZoom).
+    const objectViews = (this._config.zoom_areas || []).filter((z: any) => z.object_id);
+    const distances = [
+      ...views.map(([position, target]) => position.distanceTo(target)),
+      ...objectViews.map((z: any) => Number(z.distance || 500)),
+    ].filter((d) => d > 0);
+    const targets = views.map(([, target]) => target.distanceTo(this._modelCenter));
+    const num = (value: unknown, fallback: number): number => {
+      const n = value === undefined || value === null || value === '' ? NaN : Number(value);
+      return n > 0 ? n : fallback;
+    };
+    const c = this._controls;
+    c.minDistance = num(this._config.camera_min_distance, Math.min(0.1 * r, ...distances.map((d) => d / 2)));
+    c.maxDistance = Math.max(
+      num(this._config.camera_max_distance, Math.max(14 * r, ...distances.map((d) => d * 1.2))),
+      c.minDistance,
+    );
+    c.cursor.copy(this._modelCenter);
+    c.maxTargetRadius = Math.max(6 * r, ...targets.map((d) => d * 1.1));
+  }
+
   // Near plane proportional to the distance from the target: with a standard depth buffer a
-  // fixed 0.1 cm near plane made nearby surfaces flicker.
+  // fixed 0.1 cm near plane made nearby surfaces flicker. The far plane takes in the whole model and
+  // what is around it (tracker.model): it was fixed at 20000, and a wide model was cut off there.
   private _updateNearPlane(): void {
     if (!this._camera || !this._controls) return;
     const near = THREE.MathUtils.clamp(this._camera.position.distanceTo(this._controls.target) / 150, 1, 25);
-    if (Math.abs(near - this._camera.near) > 0.1) {
+    const reach = Math.max(this._trackers.reach, this._modelRadius || 0);
+    const wanted = this._camera.position.distanceTo(this._modelCenter || this._controls.target) + reach;
+    const far = Math.max(20000, Math.ceil(wanted / 5000) * 5000);
+    if (Math.abs(near - this._camera.near) > 0.1 || far !== this._camera.far) {
       this._camera.near = near;
+      this._camera.far = far;
       this._camera.updateProjectionMatrix();
     }
   }
@@ -3724,14 +3867,20 @@ export class Floor3dCard extends LitElement {
     }
 
     let htmlHeight: string;
-    if (this._ispanel()) htmlHeight = 'calc(100vh - var(--header-height))';
+    // The panel view adds the safe areas of the phone (the status bar, the bar of the gestures) to the page:
+    // without taking them off the page was higher than the screen, and it scrolled under the fingers.
+    if (this._ispanel())
+      htmlHeight =
+        'calc(100vh - var(--header-height) - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px))' +
+        '; touch-action: none';
     else htmlHeight = 'auto';
 
     return html`
       <ha-card
         tabindex="0"
         .style=${`${
-          this._config.style || 'overflow: hidden; width: auto; height: ' + htmlHeight + '; position: relative;'
+          this._config.style ||
+          'overflow: hidden; width: auto; height: ' + htmlHeight + '; position: relative; isolation: isolate;'
         }`}
         id="${this._card_id}"
       >

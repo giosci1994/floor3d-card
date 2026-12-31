@@ -148,6 +148,12 @@ export const SECTIONS: Section[] = [
         row(bool('lock_camera'), bool('hideZoomMenu')),
         row(bool('hideLevelsMenu'), bool('hideMapMenu')),
         num('initialLevel', { step: 1 }),
+        // How near and how far the camera goes, and where two fingers move it.
+        row(
+          num('camera_min_distance', { min: 0, unit_of_measurement: 'cm' }),
+          num('camera_max_distance', { min: 0, unit_of_measurement: 'cm' }),
+        ),
+        choice('camera_pan', ['screen', 'ground']),
       ],
       [
         {

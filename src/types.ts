@@ -125,6 +125,10 @@ export interface Floor3dCardConfig {
   sky_power: number | string; // a number or a numeric sensor
   sky_color: string;
   ground_color: string;
+  // The camera (_limitCamera)
+  camera_min_distance: number | string;
+  camera_max_distance: number | string;
+  camera_pan: string; // ground: two fingers move the view along the ground; screen (the default): up and down the screen
   // State colours
   state_colors: string;
   open_color: string;

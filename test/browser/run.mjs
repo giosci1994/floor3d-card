@@ -7150,3 +7150,334 @@ test(
     await page.close();
   },
 );
+
+// --- The camera and the taps on a phone (2.17.0) ---------------------------------------------------
+
+// Where the camera is: how far from its target, its planes, and the depth of the nearest and the
+// farthest corner of the model, from its geometry.
+const cameraReach = (page) =>
+  page.evaluate(() => {
+    const card = window.__card;
+    card._render();
+    const camera = card._camera;
+    const v = camera.position.clone();
+    const depths = [];
+    card._bboxmodel.updateMatrixWorld(true);
+    card._bboxmodel.traverse((o) => {
+      if (!o.isMesh) return;
+      o.geometry.computeBoundingBox();
+      const b = o.geometry.boundingBox;
+      for (const x of [b.min.x, b.max.x])
+        for (const y of [b.min.y, b.max.y])
+          for (const z of [b.min.z, b.max.z])
+            depths.push(-v.set(x, y, z).applyMatrix4(o.matrixWorld).applyMatrix4(camera.matrixWorldInverse).z);
+    });
+    return {
+      distance: camera.position.distanceTo(card._controls.target),
+      radius: card._modelRadius,
+      near: camera.near,
+      far: camera.far,
+      nearest: Math.min(...depths),
+      farthest: Math.max(...depths),
+    };
+  });
+// Turns the wheel of the mouse over the model, away from it or towards it, until the camera stops.
+const wheel = async (page, by) => {
+  await page.mouse.move(430, 320);
+  let last;
+  for (let k = 0; k < 40; k++) {
+    for (let n = 0; n < 10; n++) await page.mouse.wheel(0, by);
+    await page.waitForTimeout(60);
+    const { distance } = await cameraReach(page);
+    if (last !== undefined && Math.abs(distance - last) < 0.01 * last) return;
+    last = distance;
+  }
+};
+
+test(
+  'camera: the zoom stops near and far, also with a wide model, which is never cut off; the views and the options set the limits',
+  { timeout: TIMEOUT },
+  async () => {
+    // The test house four times as big: 14 times its radius is over the 20000 the far plane was fixed at.
+    server.serve(
+      '/local/floor3d/wide.obj',
+      objFile().replace(/^v (\S+) (\S+) (\S+)/gm, (_, ...p) => 'v ' + [p[0], p[1], p[2]].map((n) => n * 4).join(' ')),
+    );
+    const wide = { objfile: 'wide.obj', shadow: 'no', camera_position: { x: 0, y: 4000, z: 3400 } };
+    let { page, errors } = await open(house(wide));
+    await wheel(page, 1000);
+    let at = await cameraReach(page);
+    assert.ok(14 * at.radius > 20000, 'a wide model: ' + JSON.stringify(at));
+    assert.ok(at.distance > 13 * at.radius && at.distance < 14.01 * at.radius, 'stops far: ' + JSON.stringify(at));
+    assert.ok(at.farthest < at.far, 'the whole model is before the far plane: ' + JSON.stringify(at));
+    assert.ok(at.nearest > at.near, 'and after the near one: ' + JSON.stringify(at));
+    await wheel(page, -1000);
+    at = await cameraReach(page);
+    assert.ok(at.distance > 0.099 * at.radius && at.distance < 0.12 * at.radius, 'stops near: ' + JSON.stringify(at));
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // A view nearer than the limit is still reached, and the camera goes as near as half of it.
+    const views = [
+      { zoom: 'Close', camera_position: { x: 0, y: 60, z: 40 }, camera_target: { x: 0, y: 30, z: 0 } }, // 50 cm
+    ];
+    ({ page, errors } = await open(house({ zoom_areas: views, shadow: 'no' })));
+    let limits = await page.evaluate(() => [window.__card._controls.minDistance, window.__card._controls.maxDistance]);
+    assert.ok(Math.abs(limits[0] - 25) < 0.01, 'half of the nearest view: ' + limits);
+    // The same for a view of an object, which has a distance.
+    limits = await page.evaluate(() => {
+      const card = window.__card;
+      card._config = { ...card._config, zoom_areas: [{ zoom: 'Table', object_id: 'table', distance: 60 }] };
+      card._limitCamera();
+      return [card._controls.minDistance, card._controls.maxDistance];
+    });
+    assert.ok(Math.abs(limits[0] - 30) < 0.01, 'half of the distance of the view: ' + limits);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // The options, also as text; the far one is never under the near one.
+    ({ page, errors } = await open(house({ camera_min_distance: '300', camera_max_distance: 2000, shadow: 'no' })));
+    await wheel(page, 1000);
+    at = await cameraReach(page);
+    assert.ok(Math.abs(at.distance - 2000) < 2, 'camera_max_distance: ' + at.distance);
+    await wheel(page, -1000);
+    at = await cameraReach(page);
+    assert.ok(Math.abs(at.distance - 300) < 1, 'camera_min_distance: ' + at.distance);
+    limits = await page.evaluate(() => {
+      const card = window.__card;
+      card._config = { ...card._config, camera_min_distance: 500, camera_max_distance: 100 };
+      card._limitCamera();
+      return [card._controls.minDistance, card._controls.maxDistance];
+    });
+    assert.deepEqual(limits, [500, 500]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'camera_pan: ground moves the view along the ground, screen (the default) up and down the screen',
+  { timeout: TIMEOUT },
+  async () => {
+    const pan = async (extra) => {
+      const { page, errors } = await open(house({ shadow: 'no', ...extra }));
+      const target = () => page.evaluate(() => window.__card._controls.target.toArray());
+      const before = await target();
+      await page.mouse.move(430, 320);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(430, 420, { steps: 5 });
+      await page.mouse.up({ button: 'right' });
+      await until(
+        page,
+        ([x, y, z]) => window.__card._controls.target.distanceTo({ x, y, z }) > 20,
+        before,
+        'the view moves',
+      );
+      const after = await target();
+      assert.deepEqual(errors, []);
+      await page.close();
+      return after.map((n, i) => n - before[i]);
+    };
+    const ground = await pan({ camera_pan: 'ground' });
+    assert.ok(Math.abs(ground[1]) < 0.001 && Math.abs(ground[2]) > 20, 'along the ground: ' + ground);
+    const screen = await pan({});
+    assert.ok(Math.abs(screen[1]) > 10, 'up the screen: ' + screen);
+  },
+);
+
+// A tap of a finger or of the mouse, as the card gets it.
+const tapWith = (page, pointerType, [x, y]) =>
+  page.evaluate(
+    ([pointerType, x, y]) => {
+      const canvas = window.__card._renderer.domElement;
+      const e = { pointerType, clientX: x, clientY: y, pointerId: 1, isPrimary: true, button: 0, bubbles: true };
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { ...e, buttons: 1, composed: true }));
+      canvas.dispatchEvent(new PointerEvent('pointerup', { ...e, buttons: 0, composed: true }));
+      return window.__calls.splice(0).map((c) => (c[0] === 'light' ? c[2].entity_id : c[0] + '.' + c[1]));
+    },
+    [pointerType, x, y],
+  );
+// The camera at a place, looking at another.
+const lookFrom = (page, from, to) =>
+  page.evaluate(
+    ([from, to]) => {
+      const card = window.__card;
+      card._controls.minDistance = 0;
+      card._camera.position.set(...from);
+      card._controls.target.set(...to);
+      card._controls.update();
+      card._render();
+    },
+    [from, to],
+  );
+
+test(
+  'taps: a tap near a lamp is for it, as wide as a finger; not through a wall, not on an object with its own tap, not for a lamp behind the camera',
+  { timeout: TIMEOUT },
+  async () => {
+    const lamp = [lamps(1)[0]];
+    const config = (extra) => house({ click: 'yes', shadow: 'no', entities: lamp, ...extra });
+    let { page, errors } = await open(config());
+    // The lamp from above: its middle, then beside it, over the floor.
+    const [x, y] = await projected(page, [345, 255, 455]);
+    assert.deepEqual(await tapWith(page, 'mouse', [x, y]), ['light.lamp_1'], 'on it');
+    assert.deepEqual(await tapWith(page, 'touch', [x + 18, y]), ['light.lamp_1'], 'a finger beside it');
+    assert.deepEqual(await tapWith(page, 'mouse', [x + 18, y]), [], 'the mouse is finer');
+    assert.deepEqual(await tapWith(page, 'touch', [x + 45, y]), [], 'too far from it');
+
+    // From outside, behind the north wall: the wall hides the lamp.
+    await lookFrom(page, [-355, 200, -1200], [-355, 200, 0]);
+    const behind = await projected(page, [345, 255, 455]);
+    assert.deepEqual(await tapWith(page, 'touch', behind), [], 'through the wall');
+
+    // The camera has the lamp at its back. The same point mirrored on the screen is not the lamp.
+    await lookFrom(page, [-355, 150, 0], [-355, 150, 200]);
+    const mirrored = await projected(page, [345, 255, 455]);
+    assert.ok(mirrored[0] > 0 && mirrored[0] < 860 && mirrored[1] > 0 && mirrored[1] < 640, 'on the screen');
+    assert.deepEqual(await tapWith(page, 'touch', mirrored), [], 'a lamp behind the camera');
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // walls: low. The part of the wall that is cut away doesn't stop the tap.
+    ({ page, errors } = await open(config({ walls: 'low' })));
+    await lookFrom(page, [-355, 200, -1200], [-355, 200, 0]);
+    const over = await projected(page, [345, 255, 455]);
+    assert.deepEqual(await tapWith(page, 'touch', over), ['light.lamp_1'], 'over the low wall');
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // The floor under the finger has a tap of its own.
+    const gesture = {
+      entity: 'sensor.t_living',
+      type3d: 'gesture',
+      object_id: 'floor_living',
+      gesture: { domain: 'script', service: 'turn_on' },
+    };
+    const lamp26 = lamps(26)[25]; // from the camera it is over a free part of the floor
+    ({ page, errors } = await open(config({ entities: [lamp26, gesture] })));
+    const [x26, y26] = await projected(page, [465, 255, 855]);
+    assert.deepEqual(await tapWith(page, 'touch', [x26, y26]), ['light.lamp_26'], 'on the lamp');
+    assert.deepEqual(await tapWith(page, 'touch', [x26 + 18, y26]), ['script.turn_on'], 'the tap is of the floor');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'icons of the cameras and markers: a press that moves on turns the view and is not a tap on the icon; a tap still opens it',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      shadow: 'no',
+      cameras: [{ entity: 'camera.door', position: [510, 80, 650] }],
+      markers: [{ entity: 'sensor.t_living', object_id: 'bed' }],
+    });
+    const { page, errors } = await open(config, cameraStates());
+    await moreInfo(page);
+    for (const [selector, entity] of [
+      ['.f3d-pin:not(.f3d-marker)', 'camera.door'],
+      ['.f3d-marker', 'sensor.t_living'],
+    ]) {
+      const middle = () =>
+        page.evaluate((selector) => {
+          const r = window.__card.shadowRoot.querySelector(selector).getBoundingClientRect();
+          return [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+        }, selector);
+      const angle = () => page.evaluate(() => window.__card._controls.getAzimuthalAngle());
+      const before = await angle();
+      let [x, y] = await middle();
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 90, y, { steps: 9 });
+      await page.mouse.up();
+      await until(
+        page,
+        (before) => Math.abs(window.__card._controls.getAzimuthalAngle() - before) > 0.2,
+        before,
+        selector + ': the view turns',
+      );
+      assert.deepEqual(await page.evaluate(() => window.__moreInfo), [], selector + ': not a tap');
+      // The finger is up: the view doesn't follow it any more.
+      const end = await angle();
+      await page.mouse.move(x - 60, y, { steps: 4 });
+      assert.ok(Math.abs((await angle()) - end) < 0.02, selector + ': let go');
+      [x, y] = await middle();
+      await page.mouse.click(x, y);
+      assert.deepEqual(await page.evaluate(() => window.__moreInfo.splice(0)), [entity], selector + ': a tap opens it');
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'panel view: the card leaves out the safe areas of the phone, so that the page does not scroll under the fingers',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(house({ shadow: 'no' }));
+    const height = (areas) =>
+      page.evaluate(async (areas) => {
+        const card = window.__card;
+        card.isPanel = true;
+        card.style.setProperty('--header-height', '56px');
+        Object.entries(areas).forEach(([name, value]) => card.style.setProperty(name, value));
+        card.requestUpdate();
+        await card.updateComplete;
+        const box = card.shadowRoot.querySelector('ha-card');
+        box.style.display = 'block'; // the test page has no ha-card
+        const style = getComputedStyle(box);
+        return [parseFloat(style.height), style.touchAction, window.innerHeight];
+      }, areas);
+    let [px, touch, screen] = await height({});
+    assert.equal(px, screen - 56, 'without safe areas: as before');
+    [px, touch, screen] = await height({ '--safe-area-inset-top': '40px', '--safe-area-inset-bottom': '32px' });
+    assert.equal(px, screen - 56 - 72);
+    assert.equal(touch, 'none');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'card editor: camera_min_distance, camera_max_distance and camera_pan are in the camera section, with a text each',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(house({ shadow: 'no', camera_max_distance: 5000 }));
+    const seen = await page.evaluate(async () => {
+      const card = window.__card;
+      const ed = await card.constructor.getConfigElement();
+      ed.hass = window.__hass();
+      ed.setConfig(JSON.parse(JSON.stringify(card._config)));
+      document.body.append(ed);
+      await new Promise((r) => setTimeout(r, 200));
+      ed._mode = 'ready';
+      ed._expanded = ['view'];
+      await ed.updateComplete;
+      const fields = {};
+      for (const form of ed.shadowRoot.querySelectorAll('ha-form')) {
+        const walk = (s) =>
+          s.forEach((x) =>
+            x.schema
+              ? walk(x.schema)
+              : (fields[x.name] = {
+                  label: form.computeLabel(x),
+                  help: form.computeHelper(x),
+                  value: form.data?.[x.name],
+                  options: x.selector?.select?.options?.map((o) => o.label),
+                }),
+          );
+        walk(form.schema);
+      }
+      return ['camera_min_distance', 'camera_max_distance', 'camera_pan'].map((name) => fields[name]);
+    });
+    const [min, max, pan] = seen;
+    assert.equal(min.label, 'Nearest zoom');
+    assert.equal(max.label, 'Farthest zoom');
+    assert.equal(max.value, 5000);
+    assert.equal(pan.value, 'screen', 'the default shown');
+    assert.deepEqual(pan.options, ['Up, down and sideways on the screen', 'Along the ground']);
+    assert.ok(min.help && max.help && pan.help, 'a help each');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

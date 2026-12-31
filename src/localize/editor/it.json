@@ -24,6 +24,9 @@
     "hideZoomMenu": "Pulsanti al posto del menu Viste",
     "hideLevelsMenu": "Nascondi il menu dei piani",
     "initialLevel": "Piano iniziale",
+    "camera_min_distance": "Zoom più vicino",
+    "camera_max_distance": "Zoom più lontano",
+    "camera_pan": "Spostare la vista (due dita, tasto destro)",
     "globalLightPower": "Luce che segue la telecamera",
     "light_power": "Potenza delle lampade",
     "exposure": "Esposizione",
@@ -286,6 +289,9 @@
     "text": "Un testo, dove $entity è lo stato, oppure un template [[[ ]]] come entity_template. Vuoto: lo stato con la sua unità",
     "url_zoom": "Il nome di un parametro, per esempio area: ?area=cucina mostra la vista cucina",
     "initialLevel": "Mostrato all'apertura della card e con la vista iniziale. Vuoto: tutti i piani",
+    "camera_min_distance": "Quanto la telecamera si avvicina al punto che guarda. Vuoto: dalla grandezza del modello",
+    "camera_max_distance": "Quanto la telecamera si allontana. Vuoto: 14 volte il raggio del modello",
+    "camera_pan": "Lungo il terreno la vista non va mai sotto terra né su nel cielo",
     "level": "La vista mostra solo questo piano. Vuoto: tutti i piani",
     "object_id_entity": "Un oggetto, un <gruppo>, o un nome con * per tutti gli oggetti corrispondenti (Lampada_*)",
     "language": "Della card e di questo editor",
@@ -471,6 +477,10 @@
     "mapping": {
       "flat": "Piatto sulla faccia più grande",
       "model": "Mappatura del modello"
+    },
+    "camera_pan": {
+      "screen": "In alto, in basso e di lato sullo schermo",
+      "ground": "Lungo il terreno"
     },
     "walls": {
       "none": "Interi",
