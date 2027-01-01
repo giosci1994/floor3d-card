@@ -251,7 +251,11 @@
     "simulated_brightness": "Luminosità",
     "simulated_color": "Colore",
     "simulated_open": "Aperta",
-    "simulated_position": "Posizione (0 % chiusa)"
+    "simulated_position": "Posizione (0 % chiusa)",
+    "simulated_condition": "Meteo",
+    "simulated_clouds": "Nuvole",
+    "simulated_wind": "Vento",
+    "simulated_wind_from": "Vento da"
   },
   "helpers": {
     "path": "Per esempio /local/floor3d/",
@@ -393,7 +397,8 @@
     "weather_clouds": "Il manto segue la copertura nuvolosa dell'entità meteo e il suo vento",
     "weather_clouds_opacity": "Predefinita 0.85",
     "weather_clouds_house": "Quanto ne resta sopra la casa: 0 niente, 1 come altrove. Predefinito 0.3",
-    "weather_clouds_radius": "Vuoto: 6 volte il raggio del modello"
+    "weather_clouds_radius": "Vuoto: 6 volte il raggio del modello",
+    "simulated_wind_from": "0° nord, 90° est, 180° sud, 270° ovest"
   },
   "options": {
     "language": {
@@ -519,6 +524,23 @@
     "weather_clouds": {
       "puffs": "Sbuffi attorno alla casa",
       "layer": "Un manto sopra tutto, come in una mappa meteo"
+    },
+    "simulated_condition": {
+      "sunny": "Sereno",
+      "clear-night": "Notte serena",
+      "partlycloudy": "Poco nuvoloso",
+      "cloudy": "Nuvoloso",
+      "fog": "Nebbia",
+      "windy": "Ventoso",
+      "windy-variant": "Ventoso con nuvole",
+      "rainy": "Pioggia",
+      "pouring": "Pioggia forte",
+      "lightning": "Fulmini",
+      "lightning-rainy": "Temporale con pioggia",
+      "hail": "Grandine",
+      "snowy": "Neve",
+      "snowy-rainy": "Nevischio",
+      "exceptional": "Eccezionale"
     }
   },
   "types": {
@@ -579,7 +601,8 @@
     "camera_popup_on": "Compare quando",
     "marker_place": "Posizione sul modello",
     "image_overrides": "Immagine secondo lo stato di un’altra entità",
-    "simulator": "Prova nell'anteprima"
+    "simulator": "Prova nell'anteprima",
+    "weather_simulator": "Prova il meteo nell'anteprima"
   },
   "ui": {
     "loading": "Caricamento…",
@@ -647,6 +670,7 @@
     "popup_sensors_one": "compare con 1 sensore",
     "popup_sensors_other": "compare con {count} sensori",
     "add_marker": "Aggiungi un segnaposto",
+    "title_markers": "Segnaposto",
     "marker_point": "In un punto del modello",
     "marker_not_placed": "Senza posizione",
     "tap_marker_point": "Tocca il punto del modello dove va il segnaposto",
@@ -659,8 +683,43 @@
     "simulating": "Simulazione attiva: nulla arriva a Home Assistant",
     "stop_simulation": "Spegni",
     "simulator_hint": "Cambia solo l'anteprima: Home Assistant non riceve comandi e non si salva nulla.",
+    "weather_effects_off": "Il meteo in 3D è spento: pioggia, neve, nuvole e fulmini attorno alla casa non si vedono, qui come sulla plancia. Cambiano il riquadro del meteo e il cielo, se è lo sfondo.",
+    "weather_clouds_puffs": "Gli sbuffi di nuvola attorno alla casa seguono solo il meteo scelto: la quantità di nuvole si vede con le nuvole a manto o con il cielo come sfondo.",
     "mode_configure": "Configura",
     "mode_live": "Vivi",
     "live_hint": "L'anteprima è la card com'è sulla plancia: tocchi e gesti fanno davvero quello che hai configurato. Torna a Configura per modificarla."
+  },
+  "problems": {
+    "title": "Problemi",
+    "count_one": "{count} problema da correggere",
+    "count_other": "{count} problemi da correggere",
+    "all": "Mostra tutti e {count}",
+    "fewer": "Mostra meno",
+    "objects_later": "Gli oggetti si controllano quando il modello è caricato.",
+    "no_model": "Nessun modello scelto: indica la sua cartella e il suo file.",
+    "model_type": "{id} non è un modello che la card sa leggere: serve un file .obj o .glb.",
+    "entity_missing": "{id} non c'è in Home Assistant: rinominata, tolta o disattivata?",
+    "no_entity": "Nessuna entità scelta.",
+    "no_type": "Nessun tipo scelto: la card non sa che cosa farne.",
+    "type_unknown": "{id} non è un tipo della card.",
+    "no_object": "Nessun oggetto scelto: nel modello niente segue questa entità.",
+    "object_missing": "{id} non è nel modello.",
+    "no_match": "Nessun oggetto del modello corrisponde a {id}.",
+    "group_missing": "Il gruppo di oggetti {id} non esiste.",
+    "group_empty": "Il gruppo di oggetti {id} è vuoto.",
+    "no_star_here": "{id}: in questo campo un nome con * non funziona. Scegli l'oggetto.",
+    "no_group_here": "{id}: in questo campo un gruppo non funziona. Scegli un oggetto.",
+    "roof_plain": "{id}: il tetto vuole i nomi dei pavimenti, non gruppi né nomi con *.",
+    "no_floor": "Nessun pavimento scelto: la stanza non si vede.",
+    "no_name": "Manca il nome.",
+    "map_key": "Nessun sensore scelto per la mappa.",
+    "marker_place": "Nessuna posizione scelta: il segnaposto non si vede.",
+    "camera_place": "Né una posizione sulla mappa né un sensore: la telecamera non si vede.",
+    "shadows": "{lights} luci con ombre, al massimo {budget} su questo dispositivo: la luce delle altre passa attraverso i muri.",
+    "door_type": "Nessun tipo di porta scelto, a battente o scorrevole: non si muove.",
+    "door_direction": "Nessuna direzione scelta, verso l'interno o l'esterno: non si apre.",
+    "move_side": "Nessun lato scelto: non si muove.",
+    "view_place": "Né un oggetto né una posizione della camera: la vista non compare nel menu.",
+    "view_target": "Manca il punto guardato dalla camera: la vista non compare nel menu."
   }
 }

@@ -1,5 +1,5 @@
-// The simulator of the card editor: made-up states of lights, openings and covers, over those of Home
-// Assistant, for the preview only. The preview takes its hass from here (previewState.simulation, in
+// The simulator of the card editor: made-up states of lights, openings, covers and the weather, over those
+// of Home Assistant, for the preview only. The preview takes its hass from here (previewState.simulation, in
 // preview.ts) and draws it with what it has for real states; the services of that hass do nothing.
 // Loaded with the editor; nothing of this is written in the configuration.
 import type { HassEntity } from 'home-assistant-js-websocket';
@@ -8,16 +8,25 @@ import type { HomeAssistant } from './ha';
 // What can be tried on an entity of the card: none when it is no light, opening or cover, or Home
 // Assistant doesn't have it.
 export type Simulator =
-  { kind: 'light'; brightness: boolean; color: boolean } | { kind: 'door' } | { kind: 'cover' } | undefined;
+  | { kind: 'light'; brightness: boolean; color: boolean }
+  | { kind: 'door' }
+  | { kind: 'cover' }
+  | { kind: 'weather'; unit: string } // the unit of the speed of its wind
+  | undefined;
 
 // The values of the fields: on, brightness (1 to 100) and color of a light, open of a door, position
-// (0 closed to 100 open) of a cover.
+// (0 closed to 100 open) of a cover; condition, clouds (0 to 100), wind and wind_from (degrees) of the
+// weather.
 export interface SimulatedValues {
   on?: boolean;
   brightness?: number;
   color?: number[];
   open?: boolean;
   position?: number;
+  condition?: string;
+  clouds?: number;
+  wind?: number;
+  wind_from?: number;
 }
 
 const COLOR_MODES = ['hs', 'rgb', 'rgbw', 'rgbww', 'xy'];
@@ -44,7 +53,38 @@ export function simulatorOf(entity: any, stateObj?: HassEntity): Simulator {
   return undefined;
 }
 
-// What the fields show for a state, real or simulated.
+// The weather entity of the card (its weather option): none when Home Assistant doesn't have it.
+export function weatherSimulator(stateObj?: HassEntity): Simulator {
+  if (!stateObj || domain(stateObj) !== 'weather') return undefined;
+  return { kind: 'weather', unit: String(stateObj.attributes.wind_speed_unit || 'km/h') };
+}
+
+// How the card reads the clouds of a weather entity, 0 to 1 (weatherClouds in sky.ts). Given to the two
+// functions below, so that this file imports nothing and the tests run it in Node.
+type Clouds = (stateObj: { state: string; attributes: { [key: string]: unknown } }) => number;
+
+// What the fields show for the real weather. bearing: its wind_bearing in degrees.
+export function weatherOf(stateObj: HassEntity, clouds: Clouds, bearing: number): SimulatedValues {
+  const wind = Number(stateObj.attributes.wind_speed ?? NaN);
+  return {
+    // Unavailable: no condition to go on from, and the real one counts when it comes back.
+    ...(['unavailable', 'unknown'].includes(stateObj.state)
+      ? {}
+      : { condition: stateObj.state, clouds: Math.round(clouds(stateObj) * 100) }),
+    ...(isNaN(wind) ? {} : { wind }),
+    ...(isNaN(bearing) ? {} : { wind_from: bearing }),
+  };
+}
+
+// The values after a change in the fields of the weather. Another condition brings its own clouds (a
+// storm would keep the clear sky of a moment ago): they can be changed after it.
+export function weatherChange(before: SimulatedValues, next: SimulatedValues, clouds: Clouds): SimulatedValues {
+  if (!next.condition) return { ...next, condition: before.condition }; // cleared: the one of before
+  if (next.condition === before.condition) return next;
+  return { ...next, clouds: Math.round(clouds({ state: next.condition, attributes: {} }) * 100) };
+}
+
+// What the fields show for a state of a light, an opening or a cover, real or simulated.
 export function valuesOf(simulator: Simulator, stateObj: HassEntity): SimulatedValues {
   const { state, attributes } = stateObj;
   if (simulator?.kind === 'light') {
@@ -73,6 +113,10 @@ function stateOf(simulator: Simulator, real: HassEntity, values: SimulatedValues
     if (simulator.brightness)
       attributes.brightness = values.on ? Math.max(1, Math.round(((values.brightness ?? 100) / 100) * 255)) : null;
     if (values.color && simulator.color) attributes.rgb_color = values.on ? values.color : null;
+  } else if (simulator?.kind === 'weather') {
+    // The temperature, the units and the forecasts stay the real ones.
+    state = values.condition ?? real.state;
+    attributes = { cloud_coverage: values.clouds, wind_speed: values.wind, wind_bearing: values.wind_from };
   } else {
     const open = simulator?.kind === 'door' ? !!values.open : (values.position ?? 0) > 0;
     const words = domain(real) === 'cover' || ['open', 'closed', 'opening', 'closing'].includes(real.state);
@@ -81,8 +125,9 @@ function stateOf(simulator: Simulator, real: HassEntity, values: SimulatedValues
     else if (domain(real) === 'cover') attributes.current_position = open ? 100 : 0;
   }
   // f3dSimulated: the state the type shows, not one to put through entity_template (see
-  // _statewithtemplate in floor3d-card.ts).
-  return { ...real, state, attributes: { ...real.attributes, ...attributes }, f3dSimulated: true } as HassEntity;
+  // _statewithtemplate in floor3d-card.ts). A simulated weather is one more weather: it goes through it.
+  const own = simulator?.kind === 'weather' ? {} : { f3dSimulated: true };
+  return { ...real, state, attributes: { ...real.attributes, ...attributes }, ...own } as HassEntity;
 }
 
 export class Simulation {

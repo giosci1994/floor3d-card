@@ -13,8 +13,10 @@ import { property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { fireEvent, HomeAssistant, LovelaceCardEditor } from './ha';
 import {
+  mdiAlertOutline,
   mdiArrowLeft,
   mdiCameraOutline,
+  mdiChevronRight,
   mdiCursorDefaultClickOutline,
   mdiDelete,
   mdiDragHorizontalVariant,
@@ -30,14 +32,27 @@ import {
   copy,
   isObject,
   matchObjects,
+  modelOf,
   normalizeConfig,
   objectPattern,
   switchDefaults,
+  switchOn,
   valueDefaults,
 } from './config';
 import { CARD_VERSION, EDITOR_EVENT, PREVIEW_EVENT } from './const';
 import { previewState } from './preview';
-import { SimulatedValues, Simulation, simulationNotice, simulatorOf, valuesOf } from './simulation';
+import { ObjectNames, Problem, findProblems, objectProblem } from './problems';
+import {
+  SimulatedValues,
+  Simulation,
+  Simulator,
+  simulationNotice,
+  simulatorOf,
+  valuesOf,
+  weatherChange,
+  weatherOf,
+  weatherSimulator,
+} from './simulation';
 import {
   ARRAY_VECTORS,
   BLOCK_SWITCHES,
@@ -78,6 +93,8 @@ import {
 import { pickLanguage } from './localize/localize';
 import { ROOM_KEYS } from './maps';
 import { point } from './cameras';
+import { weatherClouds } from './sky';
+import { bearingDegrees } from './weather-fx';
 import { Translator, translator } from './localize/editor';
 
 type ListKey = 'entities' | 'object_groups' | 'zoom_areas' | 'rooms' | 'maps' | 'people' | 'cameras' | 'markers';
@@ -89,6 +106,8 @@ type PickTarget = { path: (string | number)[]; add?: boolean; point?: boolean };
 // Home Assistant builds the preview again, model included, at every config it gets: the config goes
 // to it this long after the last change, and at once when a field is left or something is clicked.
 const CONFIG_DELAY_MS = 1000;
+// Problems shown before the button that shows them all.
+const FEW_PROBLEMS = 4;
 // Configure: the second tap of two this close is not another tap on the object.
 const SECOND_TAP_MS = 350;
 
@@ -223,6 +242,19 @@ async function loadHaComponents(): Promise<boolean> {
   ]);
 }
 
+// The field with this name in a form of Home Assistant, which keeps each of its fields, and each grid of
+// fields, in a shadow root: what it draws for it, when it is there.
+function fieldIn(form: Element, name: string, depth = 0): Element | undefined {
+  const inside = Array.from((form.shadowRoot || form).querySelectorAll('*')) as any[];
+  const field = inside.find((el) => (el.name ?? el.schema?.name) === name);
+  if (field || depth > 3) return field;
+  for (const el of inside) {
+    const found = el.shadowRoot && el.localName.startsWith('ha-form') ? fieldIn(el, name, depth + 1) : undefined;
+    if (found) return found;
+  }
+  return undefined;
+}
+
 export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor {
   @property({ attribute: false }) public hass?: HomeAssistant;
   @state() private _config?: any;
@@ -231,6 +263,9 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   @state() private _mode: 'loading' | 'ready' | 'unsupported' = 'loading';
   @state() private _modelObjects: string[] = [];
   @state() private _listObjects: string[] = [];
+  @state() private _objectsModel?: string; // the model those of _modelObjects are of (modelOf in config.ts)
+  @state() private _allProblems = false; // the panel of the problems shows them all
+  private _known?: { model: string[]; list: string[]; names: ObjectNames };
   @state() private _picking?: PickTarget;
   @state() private _paused = false; // preview paused (see preview.ts)
   // An entity being made for an object tapped in the preview that none uses: shown after the last one
@@ -505,6 +540,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     if (!detail) return;
     if (detail.objects) {
       this._modelObjects = detail.objects;
+      this._objectsModel = detail.model ?? modelOf(this._config);
       // The preview is created again at every change of the config: it gets the state again.
       this._toPreview({ mode: previewState.mode, ...(this._picking ? { pick: true } : {}) });
       this._highlightCurrent();
@@ -681,10 +717,8 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   // An entity tried in the preview with these values: the preview draws it so, Home Assistant hears
   // nothing of it. It lasts, whatever the real states do, until the simulation is turned off, the
   // editor is closed or its preview goes Live.
-  private _simulate(entity: any, values: SimulatedValues): void {
-    const simulator = simulatorOf(entity, this.hass?.states[entity.entity]);
-    if (!simulator) return;
-    this._simulation.set(entity.entity, simulator, values);
+  private _simulate(id: string, simulator: Simulator, values: SimulatedValues): void {
+    this._simulation.set(id, simulator, values);
     previewState.simulation = {
       hass: (hass) => this._simulation.hass(hass),
       notice: () =>
@@ -697,14 +731,16 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this.requestUpdate();
   }
 
-  // An entity taken out of the card, or that is of another type now, is no longer simulated.
+  // An entity taken out of the card, or that is of another type now, is no longer simulated. The weather
+  // is not one of its entities: it is, as long as it is the weather of the card.
   private _checkSimulation(): void {
     if (!this._simulating) return;
-    const gone = this._simulation.keep((id) =>
-      this._list('entities')
+    const gone = this._simulation.keep((id) => [
+      ...this._list('entities')
         .filter((item) => isObject(item) && item.entity === id)
         .map((item) => simulatorOf(item, this.hass?.states[id])?.kind),
-    );
+      ...(this._config.weather === id ? ['weather'] : []),
+    ]);
     if (!this._simulation.active) this._stopSimulation();
     else if (gone) this._toPreview({ simulation: true });
   }
@@ -729,23 +765,52 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
 
   // Try it: a light on or off, its brightness and colour; an opening open or closed; a cover at a position.
   private _renderSimulator(entity: any): TemplateResult | typeof nothing {
-    const real = this.hass?.states[entity.entity];
-    const simulator = simulatorOf(entity, real);
+    const simulator = simulatorOf(entity, this.hass?.states[entity.entity]);
+    return this._renderTry(entity.entity, simulator, this._t('headings.simulator'));
+  }
+
+  // The weather: its condition, its clouds and its wind, with a line when the options of the card leave
+  // some of it out of sight.
+  private _renderWeatherSimulator(): TemplateResult | typeof nothing {
+    const id = this._config.weather;
+    const sky = this._config.backgroundColor === 'sky' && switchOn(this._config, 'sky_clouds', true);
+    const note = !switchOn(this._config, 'weather_effects', false)
+      ? this._t('ui.weather_effects_off')
+      : this._config.weather_clouds !== 'layer' && !sky
+        ? this._t('ui.weather_clouds_puffs')
+        : undefined;
+    return this._renderTry(id, weatherSimulator(this.hass?.states[id]), this._t('headings.weather_simulator'), note);
+  }
+
+  private _renderTry(
+    id: string,
+    simulator: Simulator,
+    heading: string,
+    note?: string,
+  ): TemplateResult | typeof nothing {
     if (!simulator) return nothing;
-    const values = this._simulation.values(entity.entity, simulator) || valuesOf(simulator, real);
+    const real = this.hass.states[id];
+    const weather = simulator.kind === 'weather';
+    const values =
+      this._simulation.values(id, simulator) ||
+      (weather
+        ? weatherOf(real, weatherClouds, bearingDegrees(real.attributes.wind_bearing))
+        : valuesOf(simulator, real));
     const data = Object.fromEntries(Object.entries(values).map(([key, value]) => ['simulated_' + key, value]));
     return html`
       <div class="simulator">
         ${this._form(
           simulatorSchema(simulator, values.on),
           data,
-          (next) =>
-            this._simulate(
-              entity,
-              Object.fromEntries(Object.entries(next).map(([key, value]) => [key.replace('simulated_', ''), value])),
-            ),
-          this._t('headings.simulator'),
+          (changed) => {
+            const next: SimulatedValues = Object.fromEntries(
+              Object.entries(changed).map(([key, value]) => [key.replace('simulated_', ''), value]),
+            );
+            this._simulate(id, simulator, weather ? weatherChange(values, next, weatherClouds) : next);
+          },
+          heading,
         )}
+        ${note ? html`<div class="hint">${note}</div>` : nothing}
         <div class="hint">${this._t('ui.simulator_hint')}</div>
       </div>
     `;
@@ -821,7 +886,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     return html`
       ${this._renderMode()}
       <div class="version">floor3d-card ${CARD_VERSION} ${this._previewButtons()}</div>
-      ${this._renderSimulating()}
+      ${this._renderSimulating()} ${this._renderProblems(this._problems())}
       <div class="hint tap">${this._t('ui.configure_hint')}</div>
       ${SECTIONS.map((section) =>
         this._renderPanel(section.key, this._t('sections.' + section.key), section.icon, () =>
@@ -920,6 +985,8 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
           return this._renderImageOverrides(list as ListKey, index as number, data);
         case 'shadow_status':
           return this._renderShadowStatus();
+        case 'weather_simulator':
+          return html`${this._renderWeatherSimulator()}`;
         default:
           if (VECTOR_HEADINGS.includes(item)) {
             // A vector inside the options block: block.key
@@ -962,11 +1029,133 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   // An object id that the model doesn't have (a group: that the card doesn't define).
   private _missing(id: string): boolean {
     if (!id) return false;
-    const group = /^<(.*)>$/.exec(id);
-    if (group) return !this._list('object_groups').some((g) => isObject(g) && g.object_group === group[1]);
-    const known = [...this._modelObjects, ...this._listObjects];
-    if (objectPattern(id)) return known.length > 0 && matchObjects(id, known).length === 0;
-    return known.length > 0 && !known.includes(id);
+    const problem = objectProblem(this._config, id, this._objectNames());
+    return !!problem && problem.text !== 'group_empty';
+  }
+
+  // The objects an id can name: those of the model and of its list. Undefined while there are none.
+  private _objectNames(): ObjectNames | undefined {
+    const [model, list] = [this._modelObjects, this._listObjects];
+    if (!model.length && !list.length) return undefined;
+    if (this._known?.model !== model || this._known.list !== list)
+      this._known = { model, list, names: new ObjectNames([...model, ...list], objectPattern) };
+    return this._known.names;
+  }
+
+  // --- Problems ------------------------------------------------------------------------------------
+
+  // The names come with the preview, for the model it shows: until those of the model of the configuration
+  // are here, the objects are not checked.
+  private get _objectsKnown(): boolean {
+    return this._modelObjects.length > 0 && this._objectsModel === modelOf(this._config);
+  }
+
+  // What is wrong in the configuration (problems.ts), as it is now: a problem corrected is no longer there.
+  private _problems(): Problem[] {
+    const { states, config } = this.hass;
+    // While Home Assistant starts, the entities come one after the other.
+    const started = !config?.state || config.state === 'RUNNING';
+    const problems = findProblems(this._config, {
+      states: started && states && Object.keys(states).length ? states : undefined,
+      objects: this._objectsKnown ? this._objectNames() : undefined,
+      types: TYPES.map(([type]) => type),
+      mapKeys: MAP_KEYS,
+      roomKeys: ROOM_KEYS,
+    });
+    const s = this._shadows;
+    // The lights left without shadow by the GPU: the section of the light says which and what to do. Not when
+    // the limit is the one chosen (max_shadows, quality), nor from a paused preview, which may be behind.
+    const chosen = Number(this._config.max_shadows ?? NaN) >= 0 || ['low', 'auto'].includes(this._config.quality);
+    if (this._shadowsOver && !s.extralightmode && !chosen && !this._paused)
+      problems.push({
+        text: 'shadows',
+        vars: { lights: String(s.lights), budget: String(s.budget) },
+        section: 'light',
+        field: 'shadow',
+      });
+    return problems;
+  }
+
+  private get _shadowsOver(): boolean {
+    return switchOn(this._config, 'shadow', false) && !!this._shadows && this._shadows.lights > this._shadows.budget;
+  }
+
+  // The panel: each problem is a button that opens its field. In an item, those of the item. Nothing when
+  // there are none.
+  private _renderProblems(problems: Problem[], item = false): TemplateResult | typeof nothing {
+    if (!problems.length) return nothing;
+    const count = problems.length;
+    const shown = item || this._allProblems || count <= FEW_PROBLEMS + 1 ? problems : problems.slice(0, FEW_PROBLEMS);
+    return html`
+      <div class="problems" role="region" aria-label=${this._t('problems.title')}>
+        ${
+          item
+            ? nothing
+            : html`<div class="count">
+                <ha-svg-icon .path=${mdiAlertOutline}></ha-svg-icon>${this._t(
+                  count === 1 ? 'problems.count_one' : 'problems.count_other',
+                  { count },
+                )}
+              </div>`
+        }
+        <div class="list">
+          ${shown.map(
+            (problem) => html`
+              <button class="problem" @click=${() => this._openProblem(problem)}>
+                <span class="what">
+                  ${item ? nothing : html`<b>${this._problemPlace(problem)}</b>`}
+                  <span>${this._t('problems.' + problem.text, problem.vars)}</span>
+                </span>
+                <ha-svg-icon .path=${mdiChevronRight}></ha-svg-icon>
+              </button>
+            `,
+          )}
+        </div>
+        ${
+          item || count <= FEW_PROBLEMS + 1
+            ? nothing
+            : html`<button class="all" @click=${() => (this._allProblems = !this._allProblems)}>
+                ${this._t(this._allProblems ? 'problems.fewer' : 'problems.all', { count })}
+              </button>`
+        }
+        ${item || this._objectsKnown ? nothing : html`<div class="hint">${this._t('problems.objects_later')}</div>`}
+      </div>
+    `;
+  }
+
+  // Which item it is, or which section.
+  private _problemPlace({ list, index, section }: Problem): string {
+    if (!list) return this._t('sections.' + section);
+    return this._t('ui.title_' + list) + ' · ' + this._describe(list, this._list(list)[index], index).primary;
+  }
+
+  private _openProblem({ list, index, section, field, row }: Problem): void {
+    if (this._picking) this._startPick(this._picking);
+    // A section that opens takes a moment: its fields are where they will stay after it.
+    const opens = !list && !this._expanded.includes(section);
+    if (list) {
+      if (this._view.list !== list || this._view.index !== index) this._edit(list, index);
+    } else {
+      this._view = {};
+      if (opens) this._expanded = [...this._expanded, section];
+    }
+    void this.updateComplete.then(() => window.setTimeout(() => this._showField(field, row), opens ? 350 : 0));
+  }
+
+  // Brings a field into view and outlines it for a moment.
+  private _showField(name: string, row?: number): void {
+    // A point is a grid of three numbers, with a name of its own.
+    const has = (schema: Schema[]): boolean => schema.some((s) => s.name === name || (!!s.schema && has(s.schema)));
+    const all = row === undefined ? 'ha-form' : '.row.condition ha-form';
+    const forms = Array.from(this.shadowRoot.querySelectorAll<any>(all)).slice(row ?? 0);
+    const form = forms.find((f) => f.schema && has(f.schema));
+    // The objects of a group are rows, not a field.
+    const field = (form && fieldIn(form, name)) || form || this.shadowRoot.querySelector('.rows');
+    if (!field) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    field.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+    const outline = { outline: '2px solid var(--primary-color, #03a9f4)', outlineOffset: '4px' };
+    field.animate([outline, { ...outline, offset: 0.7 }, { ...outline, outlineColor: 'transparent' }], 2500);
   }
 
   // The objects of an entity: those of its group, or those its name with * matches.
@@ -1000,8 +1189,13 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       const entity = isObject(item) ? item : { entity: item };
       const type = TYPES.find(([value]) => value === entity.type3d);
       const state = entity.entity && this.hass?.states[entity.entity];
-      const missing = this._missing(entity.object_id);
-      const parts = [type ? this._t('types.' + type[0]) : this._t('ui.no_type'), this._objectText(entity.object_id)];
+      // The object_id of a tracker is only a name for what it draws.
+      const tracker = entity.type3d === 'tracker';
+      const missing = !tracker && this._missing(entity.object_id);
+      const parts = [
+        type ? this._t('types.' + type[0]) : this._t('ui.no_type'),
+        tracker ? entity.object_id || '' : this._objectText(entity.object_id),
+      ].filter((p) => p);
       if (entity.entity && !state) parts.unshift(this._t('ui.entity_not_found'));
       const noShadow = this._noShadow(index);
       if (noShadow) parts.push(this._t('ui.no_shadow'));
@@ -1009,7 +1203,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
         icon: type ? type[1] : 'mdi:help-circle-outline',
         primary: this._entityName(entity),
         secondary: parts.join(' · '),
-        warning: !state || !type || !entity.object_id || missing || noShadow,
+        warning: !state || !type || (!entity.object_id && !tracker) || missing || noShadow,
       };
     }
     if (list === 'object_groups') {
@@ -1061,16 +1255,17 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       };
     }
     if (list === 'markers') {
-      const placed = point(item.position) !== undefined;
+      const marker = isObject(item) ? item : { entity: item };
+      const placed = point(marker.position) !== undefined;
       return {
-        icon: item.icon || 'mdi:map-marker',
-        primary: this._entityName(item),
+        icon: marker.icon || 'mdi:map-marker',
+        primary: this._entityName(marker),
         secondary: placed
           ? this._t('ui.marker_point')
-          : item.object_id
-            ? this._t('ui.around', { id: item.object_id })
+          : marker.object_id
+            ? this._t('ui.around', { id: marker.object_id })
             : this._t('ui.marker_not_placed'),
-        warning: !item.entity || !this.hass?.states[item.entity] || (!placed && !item.object_id),
+        warning: !marker.entity || !this.hass?.states[marker.entity] || (!placed && !marker.object_id),
       };
     }
     if (list === 'zoom_areas') {
@@ -1115,7 +1310,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     const s = this._shadows;
     if (!s) return html``;
     const counts = { lights: s.lights, budget: s.budget };
-    if (s.lights <= s.budget) return html`<div class="hint">${this._t('ui.shadows_ok', counts)}</div>`;
+    if (!this._shadowsOver) return html`<div class="hint">${this._t('ui.shadows_ok', counts)}</div>`;
     if (s.extralightmode) return html`<ha-alert alert-type="info">${this._t('ui.shadows_extra', counts)}</ha-alert>`;
     const entities = this._list('entities');
     const names = s.dropped.map((i) =>
@@ -1242,7 +1437,14 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
         <span class="title">${draft ? this._t('ui.title_new_entity') : this._t('ui.title_' + list)}</span>
         ${this._previewButtons()}
       </div>
-      ${draft ? html`<div class="hint tap">${this._t('ui.draft_hint', { id: item.object_id })}</div>` : nothing}
+      ${
+        draft
+          ? html`<div class="hint tap">${this._t('ui.draft_hint', { id: item.object_id })}</div>`
+          : this._renderProblems(
+              this._problems().filter((p) => p.list === list && p.index === index),
+              true,
+            )
+      }
       ${this._renderSimulating()} ${list === 'entities' && !draft ? this._renderShared(item) : nothing}
       ${list === 'entities' && isObject(item) ? this._renderSimulator(item) : nothing} ${content}
     `;
@@ -1438,7 +1640,16 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
                   @mouseleave=${() => this._highlightCurrent()}
                 >
                   <div class="handle"><ha-svg-icon .path=${mdiDragHorizontalVariant}></ha-svg-icon></div>
-                  <div class="info"><span class="primary">${idOf(o) || this._t('ui.no_object_title')}</span></div>
+                  <div class="info">
+                    <span class="primary">${idOf(o) || this._t('ui.no_object_title')}</span>
+                    ${
+                      this._objectsKnown && this._missing(idOf(o))
+                        ? html`<span class="secondary warning"
+                            >${this._t('problems.object_missing', { id: idOf(o) })}</span
+                          >`
+                        : nothing
+                    }
+                  </div>
                   <ha-icon-button
                     .label=${this._t('ui.remove')}
                     .path=${mdiDelete}
@@ -1758,6 +1969,77 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
         padding: 4px 12px 12px;
         border: 1px solid var(--divider-color);
         border-radius: 8px;
+      }
+      .problems {
+        margin: 8px 0 12px;
+        border: 1px solid var(--warning-color, #ffa600);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .problems .count {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px 6px;
+        font-weight: 500;
+      }
+      .problems .count ha-svg-icon {
+        color: var(--warning-color, #ffa600);
+      }
+      /* With many of them the list scrolls: the editor stays within reach. */
+      .problems .list {
+        max-height: 50vh;
+        overflow-y: auto;
+      }
+      .problems button {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 44px;
+        padding: 6px 12px;
+        border: 0;
+        background: none;
+        color: var(--primary-text-color);
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
+      .problems button:hover {
+        background: var(--secondary-background-color);
+      }
+      .problems button:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: -2px;
+      }
+      .problems .problem + .problem {
+        border-top: 1px solid var(--divider-color);
+      }
+      .problems .what {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        font-size: 13px;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+      }
+      .problems .what b {
+        font-size: 14px;
+        font-weight: 500;
+      }
+      .problems .problem ha-svg-icon {
+        flex: none;
+        color: var(--secondary-text-color);
+      }
+      .problems .all {
+        justify-content: center;
+        border-top: 1px solid var(--divider-color);
+        color: var(--primary-color);
+        font-weight: 500;
+      }
+      .problems .hint {
+        padding: 6px 12px 10px;
       }
       .rows {
         display: flex;

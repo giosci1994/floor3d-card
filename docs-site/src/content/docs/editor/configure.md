@@ -1,6 +1,6 @@
 ---
 title: Configure and Live
-description: Set up the card by touching the house, try lights, doors and shades without moving the real ones, and see the card as it is on the dashboard.
+description: Set up the card by touching the house, try lights, doors, shades and the weather without moving the real ones, find what is wrong in the configuration, and see the card as it is on the dashboard.
 sidebar:
   order: 3
 ---
@@ -28,6 +28,31 @@ An entity of type light, door or cover has a box to try it in the preview:
 **Nothing is sent to Home Assistant**: the real lamp, door or shade doesn't move. A line in the editor and one on the preview say that the simulation is on. Several entities can be tried together, and the simulation stays while you change options and when real states arrive. What else shows the same entity in the preview (a colour, a marker, a box) follows it too.
 
 **Turn off**, in either line, goes back to the states Home Assistant has at that moment. Going to Live and closing the editor turn it off as well. An `entity_template` is left aside for the simulated light, door or cover: on is on.
+
+### The weather
+
+With a [weather entity](/floor3d-card/features/sky/) in the card, its section (*Boxes*) has a box to try another weather in the preview, without waiting for the snow:
+
+- the **condition**: sunny, cloudy, fog, rain, snow, a thunderstorm and the others of Home Assistant;
+- the **clouds**, from 0 to 100 %. Another condition brings its own clouds: change them after it;
+- the **wind**: its speed, in the unit of the entity, and where it comes from.
+
+The preview shows it as it would the real one: rain, snow, clouds and lightning around the house with `weather_effects: yes`, the icon of the weather box, the sky with `backgroundColor: sky`. With the weather in 3D off nothing falls around the house, and a line says so; the same when the button by the menus has turned it off on this device. With the clouds as puffs their number follows the condition only, as on the dashboard: the amount shows in the sky, or with `weather_clouds: layer`. The temperature and the forecasts stay the real ones, and the sun stays where it is.
+
+It is the same simulation as that of the lights: nothing is sent and nothing is saved, both can be on together, and **Turn off** ends both.
+
+## Problems to fix
+
+When something in the configuration can't work, the editor lists it at its top, in one place:
+
+- an **entity** that Home Assistant doesn't have (renamed, removed or disabled), in the entities of the card, its rooms, boxes, cameras and markers, and the weather;
+- an **object** that the model doesn't have, after exporting it again for example, an **object group** that doesn't exist or is empty, a name with `*` that matches nothing or is used where only one object goes;
+- an entity **without an object** or **without a type**, a room without its floor, a door or a cover that doesn't know which way to go, a view, a marker or a camera without a place, a card without a model;
+- more lights with shadows than the GPU of this device draws.
+
+Each line says where it is and what is wrong. **Tap it** and the editor opens that item, or that section, with the field outlined. Once corrected, the line goes away by itself; without problems there is no list. It only reads: nothing is changed for you, and nothing of it is written in the configuration.
+
+The objects are checked once the preview has loaded the model, and the entities once Home Assistant has started. An entity that is `unavailable` or `unknown` exists, and is not a problem.
 
 ## Live
 

@@ -22,7 +22,7 @@ While it loads, the card shows a bar with the step and the megabytes; when the m
 
 ## The entities lost their objects
 
-Sweet Home 3D numbers the objects again when objects are deleted and the model exported again. The editor warns, on the line of each entity, when its object isn't in the model any more: pick it again in the preview. To avoid it, hide objects rather than deleting them, use names with `*` (`Lamp_*`), or export with the ExportToHASS plugin. See [The names of the objects](/floor3d-card/model/sweet-home-3d/#the-names-of-the-objects).
+Sweet Home 3D numbers the objects again when objects are deleted and the model exported again. The editor warns when an object isn't in the model any more, on the line of each entity and in its list of [problems to fix](/floor3d-card/editor/configure/#problems-to-fix): a tap opens the field, then pick the object again in the preview. To avoid it, hide objects rather than deleting them, use names with `*` (`Lamp_*`), or export with the ExportToHASS plugin. See [The names of the objects](/floor3d-card/model/sweet-home-3d/#the-names-of-the-objects).
 
 ## Lights without shadows
 

@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-While the card is edited, Home Assistant shows it next to the editor: the preview. The editor and the preview work together: a tap on an object opens its entity, and lights, doors and shades can be tried there. See [Configure and Live](/floor3d-card/editor/configure/).
+While the card is edited, Home Assistant shows it next to the editor: the preview. The editor and the preview work together: a tap on an object opens its entity, and lights, doors, shades and the weather can be tried there. See [Configure and Live](/floor3d-card/editor/configure/).
 
 ## Pick in the preview
 

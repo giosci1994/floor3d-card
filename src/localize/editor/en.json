@@ -254,7 +254,11 @@
     "simulated_brightness": "Brightness",
     "simulated_color": "Colour",
     "simulated_open": "Open",
-    "simulated_position": "Position (0 % closed)"
+    "simulated_position": "Position (0 % closed)",
+    "simulated_condition": "Weather",
+    "simulated_clouds": "Clouds",
+    "simulated_wind": "Wind",
+    "simulated_wind_from": "Wind from"
   },
   "helpers": {
     "path": "For example /local/floor3d/",
@@ -396,7 +400,8 @@
     "weather_clouds": "The layer follows the cloud coverage of the weather entity, and its wind",
     "weather_clouds_opacity": "Default 0.85",
     "weather_clouds_house": "What is left of them over the house: 0 none, 1 as elsewhere. Default 0.3",
-    "weather_clouds_radius": "Empty: 6 times the radius of the model"
+    "weather_clouds_radius": "Empty: 6 times the radius of the model",
+    "simulated_wind_from": "0° north, 90° east, 180° south, 270° west"
   },
   "options": {
     "language": {
@@ -546,6 +551,23 @@
     "weather_clouds": {
       "puffs": "Puffs around the house",
       "layer": "A layer over everything, as on a weather map"
+    },
+    "simulated_condition": {
+      "sunny": "Sunny",
+      "clear-night": "Clear night",
+      "partlycloudy": "Partly cloudy",
+      "cloudy": "Cloudy",
+      "fog": "Fog",
+      "windy": "Windy",
+      "windy-variant": "Windy, with clouds",
+      "rainy": "Rain",
+      "pouring": "Pouring rain",
+      "lightning": "Lightning",
+      "lightning-rainy": "Thunderstorm with rain",
+      "hail": "Hail",
+      "snowy": "Snow",
+      "snowy-rainy": "Sleet",
+      "exceptional": "Exceptional"
     }
   },
   "types": {
@@ -606,7 +628,8 @@
     "camera_popup_on": "Pops up when",
     "marker_place": "Place on the model",
     "image_overrides": "Picture by the state of another entity",
-    "simulator": "Try it in the preview"
+    "simulator": "Try it in the preview",
+    "weather_simulator": "Try the weather in the preview"
   },
   "ui": {
     "loading": "Loading…",
@@ -674,6 +697,7 @@
     "popup_sensors_one": "pops up with 1 sensor",
     "popup_sensors_other": "pops up with {count} sensors",
     "add_marker": "Add a marker",
+    "title_markers": "Marker",
     "marker_point": "At a point of the model",
     "marker_not_placed": "Not placed",
     "tap_marker_point": "Tap the point of the model where the marker goes",
@@ -686,8 +710,43 @@
     "simulating": "Simulation on: nothing is sent to Home Assistant",
     "stop_simulation": "Turn off",
     "simulator_hint": "Only the preview changes: Home Assistant gets no command and nothing is saved.",
+    "weather_effects_off": "Weather in 3D is off: rain, snow, clouds and lightning around the house don't show, here as on the dashboard. What changes is the weather box, and the sky when it is the background.",
+    "weather_clouds_puffs": "The puffs of cloud around the house follow the weather alone: how many clouds there are shows with the clouds as a layer, or with the sky as the background.",
     "mode_configure": "Configure",
     "mode_live": "Live",
     "live_hint": "The preview is the card as on your dashboard: taps and gestures do what you set up, for real. Go back to Configure to change it."
+  },
+  "problems": {
+    "title": "Problems",
+    "count_one": "{count} problem to fix",
+    "count_other": "{count} problems to fix",
+    "all": "Show all {count}",
+    "fewer": "Show fewer",
+    "objects_later": "The objects are checked once the model is loaded.",
+    "no_model": "No model chosen: set its folder and its file.",
+    "model_type": "{id} is not a model the card can read: it takes an .obj or a .glb file.",
+    "entity_missing": "{id} is not in Home Assistant: renamed, removed or disabled?",
+    "no_entity": "No entity chosen.",
+    "no_type": "No type chosen: the card doesn't know what to do with it.",
+    "type_unknown": "{id} is not a type of the card.",
+    "no_object": "No object chosen: nothing in the model follows this entity.",
+    "object_missing": "{id} is not in the model.",
+    "no_match": "No object of the model matches {id}.",
+    "group_missing": "The object group {id} doesn't exist.",
+    "group_empty": "The object group {id} has no objects.",
+    "no_star_here": "{id}: a name with * doesn't work in this field. Choose the object.",
+    "no_group_here": "{id}: a group doesn't work in this field. Choose an object.",
+    "roof_plain": "{id}: the roof takes the names of the floors, no groups and no names with *.",
+    "no_floor": "No floor chosen: the room doesn't show.",
+    "no_name": "No name.",
+    "map_key": "No sensor chosen for the map.",
+    "marker_place": "No place chosen: the marker doesn't show.",
+    "camera_place": "No place on the map and no sensor: the camera doesn't show.",
+    "shadows": "{lights} lights with shadows, at most {budget} on this device: the light of the others goes through the walls.",
+    "door_type": "No door type chosen, swing or slide: it doesn't move.",
+    "door_direction": "No direction chosen, inwards or outwards: it doesn't open.",
+    "move_side": "No side chosen: it doesn't move.",
+    "view_place": "No object and no camera position: the view doesn't show in the menu.",
+    "view_target": "No camera target: the view doesn't show in the menu."
   }
 }

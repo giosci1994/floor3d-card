@@ -23,6 +23,8 @@ The version of the card is at the top of the editor, next to the buttons of the 
 
 The two buttons above it, **Configure** and **Live**, choose what a tap on the preview does: see [Configure and Live](/floor3d-card/editor/configure/).
 
+When something in the configuration can't work, a list at the top says what and where, and a tap opens the field: see [Problems to fix](/floor3d-card/editor/configure/#problems-to-fix).
+
 ## Lists
 
 Entities, object groups, views (zoom areas), rooms and colour conditions are lists: one line per item, dragged to change the order, with a pencil to edit it. An entity shows its type and its object, and a warning when the entity doesn't exist in Home Assistant, or when its object isn't in the model (after exporting the model again, for example).

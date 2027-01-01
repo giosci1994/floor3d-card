@@ -384,6 +384,9 @@ export function cleanConfig<T>(config: T): T {
   return c;
 }
 
+// The model of a configuration: the card tells the editor which one the names of its objects are of.
+export const modelOf = (config: any): string => JSON.stringify([config?.path || '', config?.objfile || '']);
+
 // An object id with * stands for all the objects of the model whose name matches it, as an object
 // group would: Lamp_* is Lamp_1, Lamp_2, Lamp_kitchen... null for a plain object id.
 export function objectPattern(id: string): RegExp | null {

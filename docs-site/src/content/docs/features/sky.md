@@ -42,7 +42,7 @@ weather_forecast: hourly
 
 ## Weather in 3D
 
-`weather_effects: yes` (since 2.16.0) draws the weather of the `weather` entity around the house: rain, snow, clouds passing, lightning and wind. It is off by default, and with it off the card adds nothing to the scene and draws nothing more than before.
+`weather_effects: yes` (since 2.16.0) draws the weather of the `weather` entity around the house: rain, snow, clouds passing, lightning and wind. It is off by default, and with it off the card adds nothing to the scene and draws nothing more than before. In the editor, [any weather can be tried](/floor3d-card/editor/configure/#the-weather) in the preview.
 
 | Condition | What is drawn |
 | --- | --- |

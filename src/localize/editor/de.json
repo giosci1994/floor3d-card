@@ -251,7 +251,11 @@
     "simulated_brightness": "Helligkeit",
     "simulated_color": "Farbe",
     "simulated_open": "Offen",
-    "simulated_position": "Position (0 % geschlossen)"
+    "simulated_position": "Position (0 % geschlossen)",
+    "simulated_condition": "Wetter",
+    "simulated_clouds": "Wolken",
+    "simulated_wind": "Wind",
+    "simulated_wind_from": "Wind aus"
   },
   "helpers": {
     "path": "Zum Beispiel /local/floor3d/",
@@ -393,7 +397,8 @@
     "weather_clouds": "Die Schicht folgt der Bewölkung der Wetter-Entität und ihrem Wind",
     "weather_clouds_opacity": "Standard 0.85",
     "weather_clouds_house": "Was davon über dem Haus bleibt: 0 nichts, 1 wie anderswo. Standard 0.3",
-    "weather_clouds_radius": "Leer: das 6-Fache des Modellradius"
+    "weather_clouds_radius": "Leer: das 6-Fache des Modellradius",
+    "simulated_wind_from": "0° Nord, 90° Ost, 180° Süd, 270° West"
   },
   "options": {
     "language": {
@@ -519,6 +524,23 @@
     "weather_clouds": {
       "puffs": "Wölkchen rund um das Haus",
       "layer": "Eine Schicht über allem, wie auf einer Wetterkarte"
+    },
+    "simulated_condition": {
+      "sunny": "Sonnig",
+      "clear-night": "Klare Nacht",
+      "partlycloudy": "Teilweise bewölkt",
+      "cloudy": "Bewölkt",
+      "fog": "Nebel",
+      "windy": "Windig",
+      "windy-variant": "Windig mit Wolken",
+      "rainy": "Regen",
+      "pouring": "Starkregen",
+      "lightning": "Blitze",
+      "lightning-rainy": "Gewitter mit Regen",
+      "hail": "Hagel",
+      "snowy": "Schnee",
+      "snowy-rainy": "Schneeregen",
+      "exceptional": "Außergewöhnlich"
     }
   },
   "types": {
@@ -579,7 +601,8 @@
     "camera_popup_on": "Erscheint bei",
     "marker_place": "Platz im Modell",
     "image_overrides": "Bild nach dem Zustand einer anderen Entität",
-    "simulator": "In der Vorschau ausprobieren"
+    "simulator": "In der Vorschau ausprobieren",
+    "weather_simulator": "Das Wetter in der Vorschau ausprobieren"
   },
   "ui": {
     "loading": "Wird geladen…",
@@ -647,6 +670,7 @@
     "popup_sensors_one": "erscheint bei 1 Sensor",
     "popup_sensors_other": "erscheint bei {count} Sensoren",
     "add_marker": "Markierung hinzufügen",
+    "title_markers": "Markierung",
     "marker_point": "An einem Punkt des Modells",
     "marker_not_placed": "Nicht platziert",
     "tap_marker_point": "Tippe auf den Punkt des Modells, an den die Markierung kommt",
@@ -659,8 +683,43 @@
     "simulating": "Simulation aktiv: Nichts geht an Home Assistant",
     "stop_simulation": "Ausschalten",
     "simulator_hint": "Nur die Vorschau ändert sich: Home Assistant erhält keinen Befehl, und nichts wird gespeichert.",
+    "weather_effects_off": "Das Wetter in 3D ist aus: Regen, Schnee, Wolken und Blitze rund um das Haus erscheinen nicht, hier wie auf dem Dashboard. Es ändern sich die Wetterbox und der Himmel, wenn er der Hintergrund ist.",
+    "weather_clouds_puffs": "Die Wölkchen rund um das Haus folgen nur dem gewählten Wetter: Wie viele Wolken es sind, zeigt sich mit den Wolken als Schicht oder mit dem Himmel als Hintergrund.",
     "mode_configure": "Einrichten",
     "mode_live": "Live",
     "live_hint": "Die Vorschau ist die Karte wie auf dem Dashboard: Tippen und Gesten lösen wirklich aus, was du eingestellt hast. Zum Ändern zurück zu Einrichten."
+  },
+  "problems": {
+    "title": "Probleme",
+    "count_one": "{count} Problem zu beheben",
+    "count_other": "{count} Probleme zu beheben",
+    "all": "Alle {count} zeigen",
+    "fewer": "Weniger zeigen",
+    "objects_later": "Die Objekte werden geprüft, sobald das Modell geladen ist.",
+    "no_model": "Kein Modell gewählt: Ordner und Datei angeben.",
+    "model_type": "{id} ist kein Modell, das die Karte lesen kann: nötig ist eine .obj- oder .glb-Datei.",
+    "entity_missing": "{id} gibt es in Home Assistant nicht: umbenannt, entfernt oder deaktiviert?",
+    "no_entity": "Keine Entität gewählt.",
+    "no_type": "Kein Typ gewählt: Die Karte weiß nicht, was sie damit tun soll.",
+    "type_unknown": "{id} ist kein Typ der Karte.",
+    "no_object": "Kein Objekt gewählt: Nichts im Modell folgt dieser Entität.",
+    "object_missing": "{id} ist nicht im Modell.",
+    "no_match": "Kein Objekt des Modells passt zu {id}.",
+    "group_missing": "Die Objektgruppe {id} gibt es nicht.",
+    "group_empty": "Die Objektgruppe {id} ist leer.",
+    "no_star_here": "{id}: Ein Name mit * funktioniert in diesem Feld nicht. Das Objekt wählen.",
+    "no_group_here": "{id}: Eine Gruppe funktioniert in diesem Feld nicht. Ein Objekt wählen.",
+    "roof_plain": "{id}: Das Dach braucht die Namen der Böden, keine Gruppen und keine Namen mit *.",
+    "no_floor": "Kein Boden gewählt: Der Raum erscheint nicht.",
+    "no_name": "Der Name fehlt.",
+    "map_key": "Kein Sensor für die Karte gewählt.",
+    "marker_place": "Kein Platz gewählt: Die Markierung erscheint nicht.",
+    "camera_place": "Weder ein Platz im Modell noch ein Sensor: Die Kamera erscheint nicht.",
+    "shadows": "{lights} Lichter mit Schatten, höchstens {budget} auf diesem Gerät: Das Licht der übrigen geht durch die Wände.",
+    "door_type": "Keine Türart gewählt, Drehen oder Schieben: Sie bewegt sich nicht.",
+    "door_direction": "Keine Richtung gewählt, nach innen oder außen: Sie öffnet sich nicht.",
+    "move_side": "Keine Seite gewählt: Nichts bewegt sich.",
+    "view_place": "Weder ein Objekt noch eine Kameraposition: Die Ansicht erscheint nicht im Menü.",
+    "view_target": "Das Kameraziel fehlt: Die Ansicht erscheint nicht im Menü."
   }
 }
