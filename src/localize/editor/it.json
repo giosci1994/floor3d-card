@@ -246,7 +246,12 @@
     "weather_clouds": "Nuvole",
     "weather_clouds_opacity": "Opacità delle nuvole",
     "weather_clouds_house": "Nuvole sopra la casa",
-    "weather_clouds_radius": "Fin dove arrivano le nuvole"
+    "weather_clouds_radius": "Fin dove arrivano le nuvole",
+    "simulated_on": "Accesa",
+    "simulated_brightness": "Luminosità",
+    "simulated_color": "Colore",
+    "simulated_open": "Aperta",
+    "simulated_position": "Posizione (0 % chiusa)"
   },
   "helpers": {
     "path": "Per esempio /local/floor3d/",
@@ -573,7 +578,8 @@
     "camera_place": "Posizione sulla mappa",
     "camera_popup_on": "Compare quando",
     "marker_place": "Posizione sul modello",
-    "image_overrides": "Immagine secondo lo stato di un’altra entità"
+    "image_overrides": "Immagine secondo lo stato di un’altra entità",
+    "simulator": "Prova nell'anteprima"
   },
   "ui": {
     "loading": "Caricamento…",
@@ -645,6 +651,16 @@
     "marker_not_placed": "Senza posizione",
     "tap_marker_point": "Tocca il punto del modello dove va il segnaposto",
     "marker_or_object": "Oppure sopra un oggetto: il segnaposto resta sopra di esso, anche quando si muove",
-    "add_override": "Aggiungi immagine"
+    "add_override": "Aggiungi immagine",
+    "configure_hint": "Tocca un oggetto nell'anteprima per aprire la sua entità, o per crearne una.",
+    "title_new_entity": "Nuova entità",
+    "draft_hint": "Nessuna entità usa ancora {id}. Scegli l'entità e poi il tipo: finché non scegli l'entità non si aggiunge nulla, e Indietro lascia tutto com'era.",
+    "shared_object": "{count} entità usano {id}: toccalo di nuovo nell'anteprima per aprire la prossima.",
+    "simulating": "Simulazione attiva: nulla arriva a Home Assistant",
+    "stop_simulation": "Spegni",
+    "simulator_hint": "Cambia solo l'anteprima: Home Assistant non riceve comandi e non si salva nulla.",
+    "mode_configure": "Configura",
+    "mode_live": "Vivi",
+    "live_hint": "L'anteprima è la card com'è sulla plancia: tocchi e gesti fanno davvero quello che hai configurato. Torna a Configura per modificarla."
   }
 }

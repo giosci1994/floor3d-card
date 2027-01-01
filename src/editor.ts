@@ -18,6 +18,7 @@ import {
   mdiCursorDefaultClickOutline,
   mdiDelete,
   mdiDragHorizontalVariant,
+  mdiGestureTap,
   mdiPause,
   mdiPencil,
   mdiPlay,
@@ -36,6 +37,7 @@ import {
 } from './config';
 import { CARD_VERSION, EDITOR_EVENT, PREVIEW_EVENT } from './const';
 import { previewState } from './preview';
+import { SimulatedValues, Simulation, simulationNotice, simulatorOf, valuesOf } from './simulation';
 import {
   ARRAY_VECTORS,
   BLOCK_SWITCHES,
@@ -67,6 +69,7 @@ import {
   roomEffectsSchema,
   roomSchema,
   roomSensorsSchema,
+  simulatorSchema,
   typeSchema,
   vector,
   zoomObjectSchema,
@@ -86,6 +89,8 @@ type PickTarget = { path: (string | number)[]; add?: boolean; point?: boolean };
 // Home Assistant builds the preview again, model included, at every config it gets: the config goes
 // to it this long after the last change, and at once when a field is left or something is clicked.
 const CONFIG_DELAY_MS = 1000;
+// Configure: the second tap of two this close is not another tap on the object.
+const SECOND_TAP_MS = 350;
 
 // Switches written 'yes'/'no' in the YAML and shown as toggles, with the value used when missing: the
 // list of config.ts (sky, no longer used, has no toggle).
@@ -228,6 +233,17 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   @state() private _listObjects: string[] = [];
   @state() private _picking?: PickTarget;
   @state() private _paused = false; // preview paused (see preview.ts)
+  // An entity being made for an object tapped in the preview that none uses: shown after the last one
+  // of the list, and in the configuration only once its entity is chosen.
+  @state() private _draft?: any;
+  // Live: the preview is the card as on the dashboard, without the tools of the editor; else Configure.
+  @state() private _live = false;
+  // The states made up for the preview (simulation.ts), and whether there are any. Never in the config.
+  private _simulation = new Simulation();
+  @state() private _simulating = false;
+  // A press on the preview in Configure, not let go yet: the config waits (see _flushListener).
+  private _pressing = false;
+  private _pickedAt = -Infinity; // when the last object was tapped in the preview
   // Shadows of the preview: the limit of the GPU of this device, the lights with shadows, the
   // entities (by position) whose lights are left without, and the material of the model that takes
   // the most texture units (they lower the limit).
@@ -243,6 +259,11 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   private _pending?: any; // config waiting to be sent to Home Assistant
   private _timer?: number;
   private _flushListener = (ev?: Event): void => {
+    // In Configure a tap on the preview opens the entity of the object: with a change still waiting,
+    // Home Assistant would build the preview again under the finger and the tap would be lost. The
+    // change goes a moment after the finger is up. Any other press sends it at once.
+    if (ev && ev.type === 'pointerdown') this._pressing = previewState.mode === 'configure' && this._inPreview(ev);
+    if (this._pressing && ev && ev.type !== 'focusin') return;
     // While an object group is open its objects come one after the other (picked in the preview,
     // chosen in the menu, taken out): Home Assistant would build the preview again after each of
     // them, back at its first view. So the config waits: leaving a field, a tap on the editor or on
@@ -260,6 +281,20 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     if (ev.type === 'focusout') return false;
     const path = ev.composedPath();
     return !path.includes(this) && !this._inPreview(ev) && path.some(isControl);
+  }
+
+  // The press on the preview is over: the change that was waiting goes.
+  private _releaseListener = (): void => {
+    if (!this._pressing) return;
+    this._pressing = false;
+    if (this._pending && !this._groupOpen) this._flushLater();
+  };
+
+  private _flushLater(): void {
+    window.clearTimeout(this._timer);
+    this._timer = window.setTimeout(() => {
+      if (!this._pressing) this._flush();
+    }, CONFIG_DELAY_MS);
   }
 
   // A tap on the card next to the editor (the preview).
@@ -301,7 +336,11 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this.addEventListener('focusout', this._flushListener);
     window.addEventListener('pointerdown', this._flushListener, true);
     window.addEventListener('focusin', this._flushListener, true);
+    window.addEventListener('pointerup', this._releaseListener, true);
+    window.addEventListener('pointercancel', this._releaseListener, true);
     this._paused = previewState.paused;
+    previewState.mode = this._live ? 'live' : 'configure';
+    this._toPreview({ mode: previewState.mode });
     this._toPreview({ request: 'objects' });
     if (this._mode === 'loading') {
       loadHaComponents().then((ready) => {
@@ -322,11 +361,16 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this.removeEventListener('focusout', this._flushListener);
     window.removeEventListener('pointerdown', this._flushListener, true);
     window.removeEventListener('focusin', this._flushListener, true);
+    window.removeEventListener('pointerup', this._releaseListener, true);
+    window.removeEventListener('pointercancel', this._releaseListener, true);
+    this._stopSimulation();
+    previewState.mode = undefined;
+    this._pressing = false;
     this._flush();
     // The next editor starts with a live preview; a preview still paused shows the model.
     const paused = previewState.paused;
     previewState.paused = false;
-    this._toPreview({ pick: false, highlight: [], ...(paused ? { request: 'resume' } : {}) });
+    this._toPreview({ pick: false, mode: undefined, highlight: [], ...(paused ? { request: 'resume' } : {}) });
   }
 
   public setConfig(config: any): void {
@@ -337,6 +381,7 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
       // A config written elsewhere (the YAML editor): it wins over the one waiting to be sent.
       window.clearTimeout(this._timer);
       this._pending = undefined;
+      this._draft = undefined;
     }
     const normalized: any = normalizeConfig(own ? this._internal : config);
     if (!Array.isArray(normalized.entities)) normalized.entities = [];
@@ -351,13 +396,14 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this._config = config;
     this._internal = normalizeConfig(config);
     this._pending = cleanConfig(config);
+    this._checkSimulation();
     window.clearTimeout(this._timer);
     if (this._groupOpen) {
       // The config waits until the group is closed (see _flushListener); the preview outlines its
       // objects now.
       this._highlightCurrent();
     } else {
-      this._timer = window.setTimeout(() => this._flush(), CONFIG_DELAY_MS);
+      this._flushLater();
     }
   }
 
@@ -421,7 +467,22 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this._update({ ...this._config, [key]: list });
   }
 
+  // An item of a list; after the last entity, the one being made for a tapped object (_draft).
+  private _item(key: ListKey, index: number): any {
+    const list = this._list(key);
+    return key === 'entities' && index === list.length ? this._draft : list[index];
+  }
+
   private _setItem(key: ListKey, index: number, item: any): void {
+    if (this._draft && key === 'entities' && index === this._list(key).length) {
+      if (!item.entity) {
+        this._draft = item;
+        this._highlightCurrent();
+        return;
+      }
+      this._draft = undefined; // it has its entity: an entity as the others from now on
+      item = { entity: item.entity, ...item }; // written first, as in the others
+    }
     const list = this._list(key).slice();
     list[index] = item;
     this._setList(key, list);
@@ -445,13 +506,18 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     if (detail.objects) {
       this._modelObjects = detail.objects;
       // The preview is created again at every change of the config: it gets the state again.
-      if (this._picking) this._toPreview({ pick: true });
+      this._toPreview({ mode: previewState.mode, ...(this._picking ? { pick: true } : {}) });
       this._highlightCurrent();
     }
     if (detail.shadows) this._shadows = detail.shadows;
     // A new preview showing the picture of the pause, while objects are being picked: the model.
-    if (detail.paused && this._picking) this._toPreview({ request: 'live' });
-    if (detail.picked && this._picking) this._onPicked(detail.picked, detail);
+    if (detail.paused && (this._picking || this._simulating || this._live)) this._toPreview({ request: 'live' });
+    if (detail.picked) {
+      const second = performance.now() - this._pickedAt < SECOND_TAP_MS;
+      this._pickedAt = performance.now();
+      if (this._picking) this._onPicked(detail.picked, detail);
+      else if (!second) this._openObject(detail.picked);
+    }
     if (detail.camera && this._cameraTarget) {
       const target = this._cameraTarget;
       this._cameraTarget = undefined;
@@ -495,6 +561,42 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this._toPreview({ pick: !same });
   }
 
+  // The entities that use an object, by their position: those whose object_id names it, alone, with *
+  // or in its group; when there are none, those that have it in their options (the pane or the hinge
+  // of a door, the object of a light).
+  private _entitiesOf(name: string): number[] {
+    const names = (id: any): boolean => (objectPattern(id) ? matchObjects(id, [name]).length > 0 : id === name);
+    const entities = this._list('entities').map((item) => (isObject(item) ? item : {}));
+    const find = (uses: (entity: any) => boolean): number[] =>
+      entities.map((entity, i) => (uses(entity) ? i : -1)).filter((i) => i >= 0);
+    const found = find((entity) => {
+      const group = /^<(.*)>$/.exec(entity.object_id);
+      if (!group) return names(entity.object_id);
+      const objects = this._list('object_groups').find((g) => isObject(g) && g.object_group === group[1])?.objects;
+      return (objects || []).some((o: any) => names(isObject(o) ? o.object_id : o));
+    });
+    if (found.length) return found;
+    return find(({ door, cover, light }) => [door?.pane, door?.hinge, cover?.pane, light?.light_object].includes(name));
+  }
+
+  // Configure: an object tapped in the preview. Its entity opens, or the next one when several use it
+  // and one of them is open already; for an object none uses, a new one with the object written in.
+  private _openObject(name: string): void {
+    const used = this._entitiesOf(name);
+    if (this._draft && !used.length && this._draft.object_id === name) return; // it is being made already
+    if (used.length) {
+      const open = this._view.list === 'entities' ? used.indexOf(this._view.index as number) : -1;
+      this._edit('entities', used[(open + 1) % used.length]);
+    } else {
+      this._edit('entities', this._list('entities').length);
+      this._draft = { entity: '', object_id: name };
+    }
+    // On a narrow screen the preview is under the editor: what was opened comes into view.
+    void this.updateComplete.then(() =>
+      this.shadowRoot?.querySelector('.subheader')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }),
+    );
+  }
+
   private _onPicked(name: string, detail: any = {}): void {
     const target = this._picking as PickTarget;
     if (target.point) {
@@ -522,7 +624,10 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     } else {
       this._picking = undefined;
       this._toPreview({ pick: false });
-      this._setPath(target.path, name);
+      const [list, index] = target.path as [ListKey, number];
+      if (this._draft && this._item(list, index) === this._draft) {
+        this._setItem(list, index, { ...this._draft, object_id: name });
+      } else this._setPath(target.path, name);
     }
   }
 
@@ -538,14 +643,123 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     this._update(config);
   }
 
+  // --- Configure and Live ----------------------------------------------------------------------------
+
+  // The preview changes what a tap does, not where its camera is: it is not built again, unless a
+  // change was still waiting. Never in the config.
+  private _setLive(live: boolean): void {
+    if (live === this._live) return;
+    if (live) {
+      if (this._picking) this._startPick(this._picking);
+      this._stopSimulation(); // the real states
+    }
+    this._live = live;
+    previewState.mode = live ? 'live' : 'configure';
+    // Live shows what was set up until now, the objects of an open group too.
+    if (live) this._flush();
+    if (live && this._paused) this._toPreview({ request: 'live' });
+    this._toPreview({ mode: previewState.mode });
+    this._highlightCurrent();
+  }
+
+  private _renderMode(): TemplateResult {
+    const button = (live: boolean, text: string, icon: string): TemplateResult => html`
+      <button aria-pressed=${this._live === live ? 'true' : 'false'} @click=${() => this._setLive(live)}>
+        <ha-svg-icon .path=${icon}></ha-svg-icon>${text}
+      </button>
+    `;
+    return html`
+      <div class="mode" role="group">
+        ${button(false, this._t('ui.mode_configure'), mdiPencil)}
+        ${button(true, this._t('ui.mode_live'), mdiGestureTap)}
+      </div>
+    `;
+  }
+
+  // --- Simulator -----------------------------------------------------------------------------------
+
+  // An entity tried in the preview with these values: the preview draws it so, Home Assistant hears
+  // nothing of it. It lasts, whatever the real states do, until the simulation is turned off, the
+  // editor is closed or its preview goes Live.
+  private _simulate(entity: any, values: SimulatedValues): void {
+    const simulator = simulatorOf(entity, this.hass?.states[entity.entity]);
+    if (!simulator) return;
+    this._simulation.set(entity.entity, simulator, values);
+    previewState.simulation = {
+      hass: (hass) => this._simulation.hass(hass),
+      notice: () =>
+        simulationNotice(this._t('ui.simulating'), this._t('ui.stop_simulation'), () => this._stopSimulation()),
+    };
+    this._simulating = true;
+    // A preview showing the picture of the pause has nothing to move: the model.
+    if (this._paused) this._toPreview({ request: 'live' });
+    this._toPreview({ simulation: true });
+    this.requestUpdate();
+  }
+
+  // An entity taken out of the card, or that is of another type now, is no longer simulated.
+  private _checkSimulation(): void {
+    if (!this._simulating) return;
+    const gone = this._simulation.keep((id) =>
+      this._list('entities')
+        .filter((item) => isObject(item) && item.entity === id)
+        .map((item) => simulatorOf(item, this.hass?.states[id])?.kind),
+    );
+    if (!this._simulation.active) this._stopSimulation();
+    else if (gone) this._toPreview({ simulation: true });
+  }
+
+  private _stopSimulation(): void {
+    if (!this._simulating) return;
+    this._simulation.clear();
+    this._simulating = false;
+    previewState.simulation = undefined;
+    this._toPreview({ simulation: false });
+  }
+
+  private _renderSimulating(): TemplateResult | typeof nothing {
+    if (!this._simulating) return nothing;
+    return html`
+      <div class="simulating" role="status">
+        <span>${this._t('ui.simulating')}</span>
+        <button class="stop" @click=${() => this._stopSimulation()}>${this._t('ui.stop_simulation')}</button>
+      </div>
+    `;
+  }
+
+  // Try it: a light on or off, its brightness and colour; an opening open or closed; a cover at a position.
+  private _renderSimulator(entity: any): TemplateResult | typeof nothing {
+    const real = this.hass?.states[entity.entity];
+    const simulator = simulatorOf(entity, real);
+    if (!simulator) return nothing;
+    const values = this._simulation.values(entity.entity, simulator) || valuesOf(simulator, real);
+    const data = Object.fromEntries(Object.entries(values).map(([key, value]) => ['simulated_' + key, value]));
+    return html`
+      <div class="simulator">
+        ${this._form(
+          simulatorSchema(simulator, values.on),
+          data,
+          (next) =>
+            this._simulate(
+              entity,
+              Object.fromEntries(Object.entries(next).map(([key, value]) => [key.replace('simulated_', ''), value])),
+            ),
+          this._t('headings.simulator'),
+        )}
+        <div class="hint">${this._t('ui.simulator_hint')}</div>
+      </div>
+    `;
+  }
+
   // The objects shown in the preview while a row is under the mouse or an item is edited.
   private _highlight(ids: string[]): void {
+    if (this._live) ids = [];
     this._toPreview({ highlight: ids.filter((id) => typeof id === 'string' && id !== '') });
   }
 
   private _highlightCurrent(): void {
     const { list, index } = this._view;
-    this._highlight(list && index !== undefined ? this._itemObjects(list, this._list(list)[index]) : []);
+    this._highlight(list && index !== undefined ? this._itemObjects(list, this._item(list, index)) : []);
   }
 
   private _itemObjects(list: ListKey, item: any): string[] {
@@ -583,8 +797,8 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   }
 
   protected updated(changed: Map<string, any>): void {
+    if (changed.has('_view') || changed.has('_draft')) this._highlightCurrent();
     if (changed.has('_view')) {
-      this._highlightCurrent();
       // An object group closed: what changed in it goes now (see _flushListener).
       const before = changed.get('_view');
       if (before && before.list === 'object_groups' && before.index !== undefined && !this._groupOpen) this._flush();
@@ -597,12 +811,18 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     if (!this.hass || !this._config) return nothing;
     if (this._mode !== 'ready')
       return html`<div class="loading">${this._t(this._mode === 'loading' ? 'ui.loading' : 'ui.unsupported')}</div>`;
+    if (this._live)
+      return html`${this._renderMode()}
+        <div class="hint">${this._t('ui.live_hint')}</div>`;
     const { list, index } = this._view;
-    if (list && index !== undefined && this._list(list)[index] !== undefined) {
+    if (list && index !== undefined && this._item(list, index) !== undefined) {
       return this._renderItemEditor(list, index);
     }
     return html`
+      ${this._renderMode()}
       <div class="version">floor3d-card ${CARD_VERSION} ${this._previewButtons()}</div>
+      ${this._renderSimulating()}
+      <div class="hint tap">${this._t('ui.configure_hint')}</div>
       ${SECTIONS.map((section) =>
         this._renderPanel(section.key, this._t('sections.' + section.key), section.icon, () =>
           this._renderContent(section.content(this._config), this._config, (data) => this._setTop(data), true),
@@ -980,19 +1200,22 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
   }
 
   private _edit(list: ListKey, index: number): void {
+    this._draft = undefined;
     this._view = { list, index };
   }
 
   private _back(): void {
     if (this._picking) this._startPick(this._picking);
     this._view = {};
+    this._draft = undefined;
     this._highlight([]);
   }
 
   // --- Item editors --------------------------------------------------------------------------------
 
   private _renderItemEditor(list: ListKey, index: number): TemplateResult {
-    const item = this._list(list)[index];
+    const item = this._item(list, index);
+    const draft = !!item && item === this._draft;
     const set = (value: any): void => this._setItem(list, index, value);
     let content: TemplateResult | TemplateResult[];
     if (list === 'entities') content = this._renderEntity(index, isObject(item) ? item : { entity: item }, set);
@@ -1009,17 +1232,28 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
     else if (list === 'markers') content = this._renderMarker(index, isObject(item) ? item : { entity: item }, set);
     else content = this._renderRoom(index, item, set);
     return html`
+      ${this._renderMode()}
       <div class="subheader">
         <ha-icon-button
           .label=${this._t('ui.back')}
           .path=${mdiArrowLeft}
           @click=${() => this._back()}
         ></ha-icon-button>
-        <span class="title">${this._t('ui.title_' + list)}</span>
+        <span class="title">${draft ? this._t('ui.title_new_entity') : this._t('ui.title_' + list)}</span>
         ${this._previewButtons()}
       </div>
-      ${content}
+      ${draft ? html`<div class="hint tap">${this._t('ui.draft_hint', { id: item.object_id })}</div>` : nothing}
+      ${this._renderSimulating()} ${list === 'entities' && !draft ? this._renderShared(item) : nothing}
+      ${list === 'entities' && isObject(item) ? this._renderSimulator(item) : nothing} ${content}
     `;
+  }
+
+  // Several entities on the same object: a tap on it in the preview opens them in turn.
+  private _renderShared(item: any): TemplateResult | typeof nothing {
+    const id = isObject(item) && this._entityParts(item.object_id)[0];
+    const count = id ? this._entitiesOf(id).length : 0;
+    if (count < 2) return nothing;
+    return html`<div class="hint tap">${this._t('ui.shared_object', { id, count })}</div>`;
   }
 
   // Object field with the button that picks the object in the preview.
@@ -1454,9 +1688,76 @@ export class Floor3dCardEditor extends LitElement implements LovelaceCardEditor 
         font-size: 12px;
         color: var(--secondary-text-color);
       }
+      .hint.tap {
+        margin-bottom: 12px;
+      }
       ha-alert {
         display: block;
         margin: 8px 0;
+      }
+      .mode {
+        display: flex;
+        margin-bottom: 8px;
+        border: 1px solid var(--divider-color);
+        border-radius: 22px;
+        overflow: hidden;
+      }
+      .mode button {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 44px;
+        border: 0;
+        background: none;
+        color: var(--primary-text-color);
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .mode button[aria-pressed='true'] {
+        background: var(--primary-color);
+        color: var(--text-primary-color, white);
+      }
+      .mode button:focus-visible {
+        outline: 2px solid var(--primary-text-color);
+        outline-offset: -4px;
+        border-radius: 22px;
+      }
+      .simulating {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 8px 0;
+        padding: 6px 6px 6px 12px;
+        border-radius: 8px;
+        background: #b45309;
+        color: white;
+        font-size: 14px;
+      }
+      .simulating span {
+        flex: 1;
+      }
+      .simulating .stop {
+        font: inherit;
+        font-weight: 500;
+        min-height: 36px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 18px;
+        background: white;
+        color: #92400e;
+        cursor: pointer;
+      }
+      .simulator {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin: 8px 0 16px;
+        padding: 4px 12px 12px;
+        border: 1px solid var(--divider-color);
+        border-radius: 8px;
       }
       .rows {
         display: flex;
