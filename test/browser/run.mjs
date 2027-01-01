@@ -7713,6 +7713,89 @@ test(
   },
 );
 
+test(
+  'door.tilt: a window tilts around its bottom edge with its second contact, swings open with the first, and comes back where it was',
+  { timeout: TIMEOUT },
+  async () => {
+    const contact = (state) => ({ state, attributes: {} });
+    // tv_body as the window: x 410-630, y 85-215, z 420-428, centred by the card (700 off).
+    const closed = [-290, 85, -280, -70, 215, -272];
+    const box = async (page) => (await worldBox(page, 'tv_body')).flat();
+    const near = (found, expected, message) =>
+      assert.ok(
+        found.every((v, i) => Math.abs(v - expected[i]) <= 0.6),
+        `${message}: ${found} instead of ${expected}`,
+      );
+    const window_ = (door) => ({
+      entity: 'binary_sensor.window',
+      type3d: 'door',
+      object_id: 'tv_body',
+      door: { doortype: 'swing', side: 'left', direction: 'inner', degrees: 90, tilt: 'binary_sensor.tilt', ...door },
+    });
+    const contacts = (open, tilt) =>
+      states({ 'binary_sensor.window': contact(open), 'binary_sensor.tilt': contact(tilt) });
+    // The box of a window 130 high and 8 thick, turned by the angle around the middle of its bottom.
+    const leaning = (degrees, sign) => {
+      const a = (degrees * Math.PI) / 180;
+      const [sin, cos] = [Math.sin(a), Math.cos(a)];
+      const z = [-4 * cos, 4 * cos, -4 * cos + sign * 130 * sin, 4 * cos + sign * 130 * sin].map((v) => v - 276);
+      return [-290, 85 - 4 * sin, Math.min(...z), -70, 85 + 130 * cos + 4 * sin, Math.max(...z)];
+    };
+
+    for (const file of [{}, { objfile: 'home.glb', mtlfile: undefined }]) {
+      const { page, errors } = await open(house({ ...file, entities: [window_({})] }), contacts('off', 'off'));
+      const set = async (id, state) => {
+        await page.evaluate(([id, state]) => window.__setState(id, state), [id, state]);
+        await still(page);
+      };
+      near(await box(page), closed, 'closed');
+      await set('binary_sensor.tilt', 'on');
+      near(await box(page), leaning(10, -1), 'tilted by 10 degrees');
+      await set('binary_sensor.window', 'on');
+      const swung = await box(page);
+      near([swung[1], swung[4]], [85, 215], 'open: upright, it swings');
+      assert.ok(Math.abs(swung[5] - swung[2] - 220) <= 1, 'open: a quarter turn: ' + swung);
+      // Closed with the tilt contact still on: tilted again.
+      await set('binary_sensor.window', 'off');
+      near(await box(page), leaning(10, -1), 'tilted again');
+      await set('binary_sensor.tilt', 'unavailable');
+      near(await box(page), closed, 'closed where it was');
+      // Both contacts one after the other, before the first movement ends.
+      await page.evaluate(() => {
+        window.__setState('binary_sensor.tilt', 'on');
+        window.__setState('binary_sensor.window', 'on');
+        window.__setState('binary_sensor.window', 'off');
+        window.__setState('binary_sensor.tilt', 'off');
+      });
+      await still(page);
+      near(await box(page), closed, 'closed after quick changes');
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // Tilted when the card opens, the other way and by another angle.
+    const outer = await open(
+      house({ entities: [window_({ tilt_degrees: 20, tilt_direction: 'outer' })] }),
+      contacts('off', 'on'),
+    );
+    await still(outer.page);
+    near(await box(outer.page), leaning(20, 1), 'tilted from the start');
+    assert.deepEqual(outer.errors, []);
+    await outer.page.close();
+
+    // Nothing tilts on a sliding door: the contact doesn't redraw the card at every update.
+    const slide = await open(house({ entities: [window_({ doortype: 'slide' })] }), contacts('off', 'on'));
+    await still(slide.page);
+    const redrawn = await slide.page.evaluate(() => {
+      const card = window.__card;
+      return card._entityTypes.door.refresh(card._config.entities[0], 0, 'off');
+    });
+    assert.equal(redrawn, false, 'a sliding door with a tilt contact is not drawn again');
+    near(await box(slide.page), closed, 'the sliding door stays');
+    await slide.page.close();
+  },
+);
+
 // --- Configure and Live: the editor set up by touching the house ------------------------------------
 
 // The card editor beside its preview, as in the dialog of Home Assistant: the preview (window.__card) is
@@ -8585,6 +8668,60 @@ test(
     assert.equal(await page.evaluate(() => window.__card._hass.states['binary_sensor.door'].state), 'off');
     await page.evaluate(() => window.__ed._removeItem('entities', 0));
     assert.deepEqual(await notices(page), { preview: null, editor: null });
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'door.tilt: simulated in the editor, a window swings and goes back to tilted; out of sight it ends where the real states say',
+  { timeout: TIMEOUT },
+  async () => {
+    const contact = (state) => ({ state, attributes: {} });
+    const config = house({
+      sun: 'no',
+      shadow: 'no',
+      click: 'yes',
+      entities: [
+        {
+          entity: 'binary_sensor.window',
+          type3d: 'door',
+          object_id: 'tv_body',
+          door: { doortype: 'swing', side: 'left', direction: 'inner', degrees: 90, tilt: 'binary_sensor.tilt' },
+        },
+      ],
+    });
+    const { page, errors } = await openEditor(
+      config,
+      states({ 'binary_sensor.window': contact('off'), 'binary_sensor.tilt': contact('on') }),
+    );
+    const box = async () => {
+      await still(page);
+      return (await worldBox(page, 'tv_body')).flat();
+    };
+    const near = (found, expected, message) =>
+      assert.ok(
+        found.every((v, i) => Math.abs(v - expected[i]) <= 0.6),
+        `${message}: ${found} instead of ${expected}`,
+      );
+    const sight = (seen) =>
+      page.evaluate((seen) => {
+        window.__card._isVisible = seen;
+        window.__card._startOrStopAnimationLoop();
+      }, seen);
+    const tilted = await box();
+    assert.ok(tilted[4] < 214, 'tilted at the start: ' + tilted);
+    await simulate(page, 0, 'simulated_open', true);
+    const swung = await box();
+    assert.ok(swung[5] - swung[2] > 200, 'simulated open, it swings: ' + swung);
+    await fill(page, 'simulated_open', false);
+    near(await box(), tilted, 'simulated closed: tilted again');
+    await sight(false);
+    await fill(page, 'simulated_open', true);
+    await press(page, 'Turn off');
+    await sight(true);
+    near(await box(), tilted, 'the simulation ended out of sight');
     assert.deepEqual(await asked(page), []);
     assert.deepEqual(errors, []);
     await page.close();
