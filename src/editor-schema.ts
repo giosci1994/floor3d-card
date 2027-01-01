@@ -3,6 +3,8 @@
 // localizeSchema, labelFor and helperFor. The defaults written in the help texts are the values the
 // card uses when an option is missing.
 
+import type { Simulator } from './simulation';
+
 export type Schema = any;
 
 // The states of the entity of a sleeping person the card takes for sleeping when sleep_states is missing.
@@ -392,6 +394,20 @@ export const entityActionsSchema = (entity?: any): Schema[] => [
   action('double_tap_action'),
   text('entity_template'),
 ];
+
+// The simulator of an entity (simulation.ts): what can be tried on it in the preview.
+export const simulatorSchema = (simulator: Simulator, on = true): Schema[] => {
+  const percent = (name: string, min: number): Schema =>
+    num(name, { mode: 'slider', min, max: 100, step: 1, unit_of_measurement: '%' });
+  if (simulator?.kind === 'door') return [bool('simulated_open')];
+  if (simulator?.kind === 'cover') return [percent('simulated_position', 0)];
+  if (simulator?.kind !== 'light') return [];
+  return [
+    bool('simulated_on'),
+    ...(on && simulator.brightness ? [percent('simulated_brightness', 1)] : []),
+    ...(on && simulator.color ? [{ name: 'simulated_color', selector: { color_rgb: {} } }] : []),
+  ];
+};
 
 // Options of each type, stored under its name (light: {...}), except the text style of text and room.
 // parts: the objects of the entity (those of its group, or those its name with * matches).

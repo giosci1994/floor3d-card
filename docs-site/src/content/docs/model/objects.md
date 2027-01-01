@@ -47,4 +47,4 @@ To find the name to write in `object_id`, `show_object_names: yes` (since 2.16.0
 show_object_names: yes
 ```
 
-In the preview of the card editor the names are always shown, whatever the option says. The box is off by default, so a card in a dashboard doesn't show it unless you turn it on; the editor has the switch in the *Interaction* section.
+In the preview of the card editor the names are always shown, whatever the option says, except in [Live](/floor3d-card/editor/configure/#live), which is as the dashboard. The box is off by default, so a card in a dashboard doesn't show it unless you turn it on; the editor has the switch in the *Interaction* section.

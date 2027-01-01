@@ -49,7 +49,27 @@ export class Openings {
   // for the materials, placed again when the model moves.
   private _coverPlanes: { local: THREE.Plane; world: THREE.Plane }[] = [];
 
+  private _moves: Tween<any>[] = []; // of the doors and covers that are moving
+
   constructor(private host: EntityHost) {}
+
+  private _move<T extends Record<string, any>>(object: T): Tween<T> {
+    const move = tween(object);
+    this._moves = [...this._moves.filter((m) => m.isPlaying()), move];
+    return move;
+  }
+
+  // What moves goes at once where it was going. For a preview out of sight: its animations wait until it
+  // is seen, and a move still waiting would win over a door that is already where its new state wants it.
+  public settle(): void {
+    const moving = this._moves.filter((move) => move.isPlaying());
+    this._moves = [];
+    if (!moving.length) return;
+    moving.forEach((move) => move.end());
+    // The animation loop, which does it when they stop, isn't running.
+    this.host.invalidateShadows();
+    this.host.scheduleRender();
+  }
 
   public readonly door: EntityHandler = {
     setup: (entity, i) => this._setupDoor(entity, i),
@@ -354,7 +374,7 @@ export class Openings {
 
       if (targetRotation.equals(_obj.rotation)) return;
 
-      tween(_obj.rotation)
+      this._move(_obj.rotation)
         .to(targetRotation, 1200)
         .easing(Easing.Cubic.InOut)
         .onComplete(() => {
@@ -424,7 +444,7 @@ export class Openings {
 
       if (targetPosition.equals(_obj.position)) return;
 
-      tween(_obj.position)
+      this._move(_obj.position)
         .to(targetPosition, 1200)
         .easing(Easing.Cubic.InOut)
         .onComplete(() => {
@@ -479,14 +499,14 @@ export class Openings {
         if (sign > 0) position[axis] += size[axis] * (1 - scale);
         const targetScale = { x: 1, y: 1, z: 1 };
         targetScale[axis] = scale;
-        tween(object.scale)
+        this._move(object.scale)
           .to(targetScale, 1200)
           .easing(Easing.Cubic.InOut)
           .onComplete(() => this.host.animate())
           .start();
       } else position[axis] += shift;
       if (position.equals(object.position)) return;
-      tween(object.position)
+      this._move(object.position)
         .to({ x: position.x, y: position.y, z: position.z }, 1200)
         .easing(Easing.Cubic.InOut)
         .onComplete(() => this.host.animate())

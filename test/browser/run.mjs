@@ -7642,3 +7642,881 @@ test(
     await page.close();
   },
 );
+
+// --- Configure and Live: the editor set up by touching the house ------------------------------------
+
+// The card editor beside its preview, as in the dialog of Home Assistant: the preview (window.__card) is
+// built again at every configuration the editor sends (window.__sent). Everything the card asks of Home
+// Assistant is counted in __asked: services, the actions and details of an entity, vibrations.
+async function openEditor(config, stateSet = states(), { width = 1300, height = 700, narrow = false } = {}) {
+  const { page, errors } = await open(config, stateSet, (p) => p.setViewportSize({ width, height }));
+  await page.evaluate(
+    async ({ config, narrow }) => {
+      window.__asked = [];
+      ['hass-action', 'hass-more-info', 'haptic', 'hass-notification'].forEach((type) =>
+        window.addEventListener(type, (ev) => window.__asked.push([type, ev.detail]), true),
+      );
+      window.__sent = [];
+      const setState = window.__setState;
+      window.__setState = (...args) => {
+        setState(...args);
+        window.__card.hass = window.__hass();
+      };
+      window.__build = (next) => {
+        const old = window.__card;
+        const card = document.createElement('floor3d-card');
+        card.setConfig(JSON.parse(JSON.stringify(next)));
+        card.preview = true;
+        card.hass = window.__hass();
+        old.replaceWith(card);
+        window.__card = card;
+      };
+      const wrap = document.getElementById('wrap');
+      const panel = document.createElement('div');
+      panel.id = 'panel';
+      if (narrow) {
+        // A phone: the editor, and the preview under it, in a dialog that scrolls.
+        document.body.style.overflow = 'hidden';
+        const dialog = document.createElement('div');
+        dialog.id = 'dialog';
+        dialog.style.cssText = 'position: fixed; inset: 0; overflow-y: auto';
+        document.body.append(dialog);
+        panel.style.cssText = 'min-height: 900px; padding: 8px; box-sizing: border-box';
+        wrap.style.cssText = 'width: 100%; height: 420px';
+        dialog.append(panel, wrap);
+      } else {
+        panel.style.cssText = 'position: fixed; left: 870px; top: 0; width: 420px; height: 100vh; overflow-y: auto';
+        document.body.append(panel);
+      }
+      window.__edit = async (next) => {
+        window.__ed?.remove();
+        const ed = await window.__card.constructor.getConfigElement();
+        ed.hass = window.__hass();
+        ed.setConfig(JSON.parse(JSON.stringify(next)));
+        ed.addEventListener('config-changed', (ev) => {
+          window.__sent.push(ev.detail.config);
+          ed.setConfig(JSON.parse(JSON.stringify(ev.detail.config)));
+          window.__build(ev.detail.config);
+        });
+        ed._mode = 'ready'; // the test page has no Home Assistant forms: their fields are read and filled in
+        window.__ed = ed;
+        panel.append(ed);
+        await ed.updateComplete;
+      };
+      window.__build(config);
+      await window.__edit(config);
+    },
+    { config, narrow },
+  );
+  await rebuilt(page);
+  return { page, errors };
+}
+const rebuilt = (page) => page.waitForFunction(() => window.__card._modelready, null, { timeout: 120000 });
+// A tap of the mouse on a point of the model (its coordinates in the file).
+const tapOn = async (page, point) => {
+  const [x, y] = await projected(page, point);
+  await page.waitForTimeout(400); // not the second tap of two
+  await page.mouse.click(x, y);
+  await page.evaluate(() => window.__ed?.updateComplete);
+};
+// The services called and the events sent to Home Assistant until now.
+const asked = (page) => page.evaluate(() => [...window.__calls, ...window.__asked]);
+const sent = (page) => page.evaluate(() => window.__sent);
+// What the editor shows: its title, the hints and the data of the first form.
+const shown = (page) =>
+  page.evaluate(async () => {
+    await window.__ed.updateComplete;
+    const root = window.__ed.shadowRoot;
+    return {
+      title: root.querySelector('.subheader .title')?.textContent.trim(),
+      hints: [...root.querySelectorAll('.hint')].map((h) => h.textContent.trim()),
+      entity: [...root.querySelectorAll('ha-form')].find((f) => 'entity' in f.data)?.data.entity,
+      index: window.__ed._view.index,
+      outlined: window.__card._highlightHelpers.length,
+    };
+  });
+// A field filled in by the user: the form that has it sends its new value, as ha-form does.
+const fill = (page, name, value) =>
+  page.evaluate(
+    async ({ name, value }) => {
+      const has = (schema) => schema.some((s) => (s.schema ? has(s.schema) : s.name === name));
+      const form = [...window.__ed.shadowRoot.querySelectorAll('ha-form')].find((f) => has(f.schema));
+      if (!form) throw new Error('no field ' + name);
+      form.dispatchEvent(new CustomEvent('value-changed', { detail: { value: { ...form.data, [name]: value } } }));
+      await window.__ed.updateComplete;
+    },
+    { name, value },
+  );
+const press = (page, label) =>
+  page.evaluate(async (label) => {
+    const button = [...window.__ed.shadowRoot.querySelectorAll('button, ha-button, ha-icon-button')].find(
+      (b) => (b.label || b.textContent).trim() === label,
+    );
+    if (!button) throw new Error('no button ' + label);
+    button.click();
+    await window.__ed.updateComplete;
+  }, label);
+// The places of some objects of the house: the top of the table, the bed and the sofa, and two lamps.
+const AT = { table: [510, 80, 650], bed: [950, 55, 550], sofa: [370, 50, 800], lamp_1: [345, 260, 455] };
+
+test(
+  'Configure: a tap on an object opens its entity, alone, with *, in a group, or the next one when several use it; nothing is asked of Home Assistant',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      click: 'yes',
+      sun: 'no',
+      shadow: 'no',
+      object_groups: [{ object_group: 'furniture', objects: ['sofa', { object_id: 'bed' }] }],
+      markers: [{ entity: 'sensor.t_living', object_id: 'table' }],
+      chips: ['sensor.t_living'],
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_*', light: {}, tap_action: { action: 'toggle' } },
+        { entity: 'light.group', type3d: 'color', object_id: '<furniture>', colorcondition: [] },
+        {
+          entity: 'light.lamp_2',
+          type3d: 'gesture',
+          object_id: 'table',
+          gesture: { domain: 'light', service: 'toggle' },
+          double_tap_action: { action: 'toggle' },
+          hold_action: { action: 'more-info' },
+        },
+        { entity: 'light.lamp_3', type3d: 'color', object_id: 'table', colorcondition: [] },
+      ],
+    });
+    const { page, errors } = await openEditor(config);
+    assert.ok((await shown(page)).hints.some((h) => h.startsWith('Tap an object in the preview')));
+    await tapOn(page, AT.lamp_1);
+    let s = await shown(page);
+    assert.deepEqual([s.title, s.index, s.entity], ['Entity', 0, 'light.lamp_1'], 'its object_id has a *');
+    await tapOn(page, AT.bed);
+    s = await shown(page);
+    assert.deepEqual([s.index, s.entity, s.outlined], [1, 'light.group', 2], 'the entity of the group, outlined');
+    // The marker over the table lets the tap through. Two entities use the table: one after the other.
+    await tapOn(page, AT.table);
+    s = await shown(page);
+    assert.equal(s.index, 2);
+    assert.ok(
+      s.hints.some((h) => h.startsWith('2 entities use table')),
+      s.hints.join(' | '),
+    );
+    await tapOn(page, AT.table);
+    assert.equal((await shown(page)).index, 3);
+    await tapOn(page, AT.table);
+    assert.equal((await shown(page)).index, 2, 'and round again');
+    const [x, y] = await projected(page, AT.table);
+    await page.waitForTimeout(400);
+    await page.mouse.dblclick(x, y);
+    assert.equal((await shown(page)).index, 3, 'a double click is one tap');
+    // Everything else a tap did: a long press, two taps, a marker, a chip.
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await page.mouse.dblclick(x, y);
+    await page.evaluate(() => {
+      window.__card.shadowRoot.querySelector('.f3d-marker').click();
+      window.__card._boxes.element('chips').querySelector('button, .chip').click();
+    });
+    await page.waitForTimeout(400); // longer than the wait for a second tap
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(await sent(page), [], 'the configuration is as it was');
+    // The editor closed: the taps are those of the card again.
+    await page.evaluate(() => window.__ed.remove());
+    const beside = await projected(page, [510, 20, 700]); // the front of the table, under its marker
+    await page.mouse.move(5, 5); // the name of the object goes from under the pointer
+    await page.waitForTimeout(400);
+    await page.mouse.click(...beside);
+    await page.mouse.click(...beside);
+    await page.evaluate(() => window.__card.shadowRoot.querySelector('.f3d-marker').click());
+    assert.deepEqual(
+      (await asked(page)).map(([type, detail]) => [type, detail.action || detail.entityId]),
+      [
+        ['hass-action', 'double_tap'],
+        ['hass-more-info', 'sensor.t_living'],
+      ],
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Configure: a tap on an object no entity uses makes one with the object written in; Back leaves nothing; once its entity is chosen it is in the configuration, which reopens the same',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({ sun: 'no', shadow: 'no', entities: lamps(2) });
+    const { page, errors } = await openEditor(config);
+    const entities = () => page.evaluate(() => window.__ed._config.entities.length);
+    await tapOn(page, AT.table);
+    let s = await shown(page);
+    assert.deepEqual([s.title, s.index, s.entity, s.outlined], ['New entity', 2, '', 1]);
+    assert.ok(
+      s.hints.some((h) => h.startsWith('No entity uses table yet')),
+      s.hints.join(' | '),
+    );
+    // Its type alone doesn't put it in the configuration.
+    await fill(page, 'type3d', 'light');
+    await tapOn(page, AT.table);
+    assert.equal(
+      await page.evaluate(() => window.__ed._draft.type3d),
+      'light',
+      'the same object again: what was chosen stays',
+    );
+    assert.equal(await entities(), 2);
+    await press(page, 'Back');
+    await page.waitForTimeout(1300); // longer than the delay of the editor
+    assert.equal(await entities(), 2);
+    assert.deepEqual(await sent(page), [], 'nothing is left of it');
+    // Another object, picked in place of the first one while it is being made.
+    await tapOn(page, AT.table);
+    await page.evaluate(() => window.__ed._startPick({ path: ['entities', 2, 'object_id'] }));
+    await tapOn(page, AT.bed);
+    await fill(page, 'type3d', 'light');
+    await fill(page, 'entity', 'light.lamp_9');
+    s = await shown(page);
+    assert.deepEqual([s.title, s.index, s.entity], ['Entity', 2, 'light.lamp_9']);
+    await until(page, () => window.__sent.length === 1, null, 'the configuration goes to Home Assistant');
+    const [saved] = await sent(page);
+    const made = { entity: 'light.lamp_9', type3d: 'light', object_id: 'bed' };
+    assert.deepEqual(saved.entities, [...config.entities, made]);
+    assert.deepEqual(Object.keys(saved.entities[2])[0], 'entity', 'the entity written first');
+    assert.deepEqual(
+      Object.keys(saved).filter((key) => !(key in config)),
+      [],
+      'no option of the editor in it',
+    );
+    // Saved and opened again: the same, and nothing to send.
+    await rebuilt(page);
+    await page.evaluate((saved) => window.__edit(saved), saved);
+    await tapOn(page, AT.bed);
+    assert.equal((await shown(page)).entity, 'light.lamp_9');
+    const again = await page.evaluate(() => {
+      window.__ed._update({ ...window.__ed._config });
+      return { sends: window.__ed._flush(), held: window.__ed._held };
+    });
+    assert.deepEqual([again.sends, JSON.parse(again.held)], [false, saved]);
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Configure: a change still waiting does not take the tap away; it goes after it, or at once with a press elsewhere',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await openEditor(house({ sun: 'no', shadow: 'no', entities: lamps(1) }));
+    const change = (name) => page.evaluate((name) => window.__ed._update({ ...window.__ed._config, name }), name);
+    const [x, y] = await projected(page, AT.lamp_1);
+    await change('One');
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.evaluate(() => window.__ed.dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true })));
+    await page.waitForTimeout(450);
+    assert.deepEqual(await sent(page), [], 'the preview stays under the finger');
+    await page.mouse.up();
+    assert.equal((await shown(page)).entity, 'light.lamp_1', 'the tap opens the entity');
+    await until(page, () => window.__sent.length === 1, null, 'the change goes after the tap');
+    await rebuilt(page);
+    // A finger that never comes up (the preview went away): any other press sends the change.
+    await change('Two');
+    await page.evaluate(() => {
+      const down = () => new PointerEvent('pointerdown', { bubbles: true, composed: true });
+      window.__card.dispatchEvent(down());
+      document.body.appendChild(document.createElement('ha-button')).dispatchEvent(down());
+    });
+    assert.deepEqual(
+      (await sent(page)).map((c) => c.name),
+      ['One', 'Two'],
+    );
+    await rebuilt(page);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Configure: a configuration written by hand, with the short forms of before, goes through the editor as it was',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      shadow: false,
+      sun: 'no',
+      click: true,
+      objectlist: '',
+      object_groups: [{ object_group: 'furniture', objects: ['sofa', 'bed'] }],
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1' },
+        { entity: 'light.group', type3d: 'color', object_id: '<furniture>', my_note: 'kept' },
+        'sensor.t_living',
+      ],
+    });
+    const { page, errors } = await openEditor(config);
+    for (const point of [AT.lamp_1, AT.sofa, AT.table]) await tapOn(page, point);
+    await press(page, 'Back');
+    await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+    await page.waitForTimeout(1300);
+    assert.deepEqual(await sent(page), []);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(window.__ed._held)), config);
+    await page.evaluate(() => window.__ed.remove());
+    assert.deepEqual(await sent(page), [], 'closing sends nothing either');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Configure on a phone: a finger on the preview, under the editor, opens the entity and brings it into view; a drag turns the view',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({ sun: 'no', shadow: 'no', entities: lamps(1) });
+    const { page, errors } = await openEditor(config, states(), { width: 390, height: 760, narrow: true });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    const touch = (type, x, y) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const top = () =>
+      page.evaluate(() => window.__ed.shadowRoot.querySelector('.subheader')?.getBoundingClientRect().top);
+    await page.evaluate(() => document.getElementById('dialog').scrollTo(0, 10000));
+    let [x, y] = await projected(page, AT.table);
+    assert.ok(y > 0 && y < 760, 'the table is on the screen: ' + y);
+    await touch('touchStart', x, y);
+    await touch('touchMove', x + 40, y);
+    await touch('touchMove', x + 80, y);
+    await touch('touchEnd');
+    assert.equal((await shown(page)).title, undefined, 'a drag is not a tap');
+    [x, y] = await projected(page, AT.table);
+    await touch('touchStart', x, y);
+    await touch('touchEnd');
+    await until(page, () => window.__ed._view.index === 1, null, 'the new entity opens');
+    assert.equal((await shown(page)).title, 'New entity');
+    await eventually(async () => (await top()) >= 0, 'the editor scrolls into view');
+    assert.ok(
+      await page.evaluate(() => window.__ed.scrollWidth <= document.documentElement.clientWidth),
+      'nothing wider than the phone',
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Configure: with selectionMode on a tap lists the objects as before, and opens entities once its button turns it off',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({ sun: 'no', shadow: 'no', click: 'yes', selectionMode: 'yes', entities: lamps(1) });
+    const { page, errors } = await openEditor(config);
+    await tapOn(page, AT.table);
+    assert.deepEqual(await page.evaluate(() => window.__card._selectedobjects), ['table']);
+    assert.equal((await shown(page)).title, undefined);
+    await page.evaluate(() => (window.__card._selectionModeEnabled = false));
+    await tapOn(page, AT.table);
+    assert.equal((await shown(page)).title, 'New entity');
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+// The house with a light, a door (the wardrobe slides by its width) and a roller shade.
+const simulatorHouse = (extra = {}) =>
+  house({
+    objfile: 'covers.obj',
+    sun: 'no',
+    shadow: 'no',
+    click: 'yes',
+    entities: [
+      { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', light: { lumens: 300 } },
+      {
+        entity: 'binary_sensor.door',
+        type3d: 'door',
+        object_id: 'wardrobe',
+        door: { doortype: 'slide', side: 'left', percentage: 100 },
+        tap_action: { action: 'toggle' },
+      },
+      { entity: 'cover.shade', type3d: 'cover', object_id: 'shade', cover: { side: 'up', motion: 'shrink' } },
+    ],
+    markers: [{ entity: 'binary_sensor.door', position: [900, 100, 700] }],
+    chips: ['light.lamp_1'],
+    ...extra,
+  });
+const simulatorStates = () =>
+  states({
+    'light.lamp_1': { state: 'on', attributes: { brightness: 255, rgb_color: [255, 255, 255] } },
+    'binary_sensor.door': { state: 'off', attributes: {} },
+    'cover.shade': { state: 'closed', attributes: { current_position: 0 } },
+  });
+// What the model shows once nothing moves: the lamp, how far the door slid, how much of the shade is down.
+const scene = async (page) => {
+  await still(page);
+  return page.evaluate(() => {
+    const find = (name) => window.__card._scene.getObjectByName(name);
+    const lamp = find('lamp_1_light');
+    const wardrobe = find('wardrobe');
+    window.__closed ??= wardrobe.position.z;
+    return {
+      lamp: Math.round(lamp.intensity / (300 * 47) / 0.01) / 100,
+      color: lamp.color.getHexString(),
+      door: Math.round(wardrobe.position.z - window.__closed),
+      shade: Math.round(find('shade').scale.y * 100) / 100,
+    };
+  });
+};
+const REAL = { lamp: 1, color: 'ffffff', door: 0, shade: 1 };
+const notices = (page) =>
+  page.evaluate(() => ({
+    preview: window.__card.shadowRoot.querySelector('.f3d-simulation span')?.textContent || null,
+    editor: window.__ed.shadowRoot.querySelector('.simulating span')?.textContent || null,
+  }));
+const NOTICE = 'Simulation on: nothing is sent to Home Assistant';
+const simulate = async (page, index, name, value) => {
+  await page.evaluate(async (index) => {
+    window.__ed._edit('entities', index);
+    await window.__ed.updateComplete;
+  }, index);
+  await fill(page, name, value);
+};
+
+test(
+  'simulator: a light, a door and a shade move in the preview and no command leaves, whatever is tapped; it stays over new states and new previews; turned off, the real states of that moment',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = simulatorHouse();
+    const { page, errors } = await openEditor(config, simulatorStates());
+    assert.deepEqual(await scene(page), REAL);
+    assert.deepEqual(await notices(page), { preview: null, editor: null });
+    await simulate(page, 0, 'simulated_on', false);
+    assert.equal((await scene(page)).lamp, 0);
+    await fill(page, 'simulated_on', true);
+    await fill(page, 'simulated_brightness', 40);
+    await fill(page, 'simulated_color', [255, 0, 0]);
+    let s = await scene(page);
+    assert.deepEqual([s.lamp, s.color], [0.4, 'ff0000']);
+    await simulate(page, 1, 'simulated_open', true);
+    await simulate(page, 2, 'simulated_position', 75);
+    const simulated = { lamp: 0.4, color: 'ff0000', door: -160, shade: 0.25 };
+    assert.deepEqual(await scene(page), simulated);
+    assert.deepEqual(await notices(page), { preview: NOTICE, editor: NOTICE });
+    // The fields show what is simulated, entity by entity.
+    await page.evaluate(() => window.__ed._edit('entities', 0));
+    await page.evaluate(() => window.__ed.updateComplete);
+    assert.deepEqual(
+      await page.evaluate(
+        () =>
+          [...window.__ed.shadowRoot.querySelectorAll('ha-form')].find((f) => f.schema[0].name === 'simulated_on').data,
+      ),
+      { simulated_on: true, simulated_brightness: 40, simulated_color: [255, 0, 0] },
+    );
+    // Every gesture on the model, the markers and the boxes, and a service called straight from the hass of the card.
+    const [x, y] = await projected(page, [1050, 220, 850]);
+    await page.mouse.click(x, y);
+    await page.mouse.dblclick(x, y);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await tapOn(page, AT.lamp_1);
+    await page.evaluate(() => {
+      const card = window.__card;
+      card.shadowRoot.querySelector('.f3d-marker').click();
+      const chip = card._boxes.element('chips').querySelector('button, .chip');
+      chip.click();
+      chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      return card._hass.callService('light', 'toggle', { entity_id: 'light.lamp_1' });
+    });
+    await page.waitForTimeout(400);
+    assert.deepEqual(await asked(page), [], 'no command');
+    assert.deepEqual(await sent(page), [], 'nothing in the configuration');
+    // Real states come: the simulation stays.
+    await page.evaluate(() => {
+      window.__setState('light.lamp_1', 'on', { brightness: 51, rgb_color: [0, 0, 255] });
+      window.__setState('cover.shade', 'open', { current_position: 50 });
+    });
+    assert.deepEqual(await scene(page), simulated);
+    // A change of the configuration: a new preview, still simulated.
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, name: 'Home' }));
+    await until(page, () => window.__sent.length === 1, null, 'the change goes');
+    await rebuilt(page);
+    await page.evaluate(() => (window.__closed = undefined));
+    s = await scene(page);
+    assert.deepEqual([s.lamp, s.color, s.shade], [0.4, 'ff0000', 0.25], 'the new preview');
+    assert.ok(!JSON.stringify(await sent(page)).includes('simulat'), 'nothing of it in the configuration');
+    assert.equal((await notices(page)).preview, NOTICE);
+    // Turned off from the preview: what Home Assistant says now.
+    await page.evaluate(() => window.__card.shadowRoot.querySelector('.f3d-simulation button').click());
+    await still(page);
+    s = await scene(page);
+    assert.deepEqual([s.lamp, s.color, s.door, s.shade], [0.2, '0000ff', 160, 0.5], 'the real states of this moment');
+    assert.deepEqual(await notices(page), { preview: null, editor: null });
+    // On again, and off from the editor; then ended by closing the editor.
+    await simulate(page, 0, 'simulated_on', false);
+    assert.equal((await scene(page)).lamp, 0);
+    await press(page, 'Turn off');
+    assert.equal((await scene(page)).lamp, 0.2);
+    await simulate(page, 0, 'simulated_on', false);
+    assert.equal((await scene(page)).lamp, 0);
+    await page.evaluate(() => window.__ed.remove());
+    assert.equal((await scene(page)).lamp, 0.2, 'closing the editor ends it');
+    assert.equal(await page.evaluate(() => !!window.__card.shadowRoot.querySelector('.f3d-simulation')), false);
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'simulator: a switch only turns on; a light without brightness keeps nothing of the simulated one; an entity_template is left aside; a paused preview shows the model',
+  { timeout: TIMEOUT },
+  async () => {
+    const light = (entity, object_id, extra = {}) => ({ entity, type3d: 'light', object_id, light: {}, ...extra });
+    const config = house({
+      sun: 'no',
+      shadow: 'no',
+      entities: [
+        light('switch.plug', 'lamp_1'),
+        light('light.plain', 'lamp_2'),
+        light('sensor.watts', 'lamp_3', { entity_template: '[[[ if ($entity > 5) { "on" } else { "off" } ]]]' }),
+        { entity: 'sensor.none', type3d: 'light', object_id: 'lamp_4', light: {} },
+      ],
+    });
+    const { page, errors } = await openEditor(
+      config,
+      states({
+        'switch.plug': { state: 'off', attributes: {} },
+        'light.plain': { state: 'on', attributes: {} },
+        'sensor.watts': { state: '2', attributes: {} },
+      }),
+    );
+    const intensity = (k) => page.evaluate((k) => window.__card._scene.getObjectByName(`lamp_${k}_light`).intensity, k);
+    const fields = (index) =>
+      page.evaluate(async (index) => {
+        window.__ed._edit('entities', index);
+        await window.__ed.updateComplete;
+        const form = window.__ed.shadowRoot.querySelector('.simulator ha-form');
+        return form ? form.schema.map((s) => s.name) : null;
+      }, index);
+    assert.deepEqual(await fields(0), ['simulated_on']);
+    assert.deepEqual(await fields(3), null, 'an entity Home Assistant does not have');
+    await simulate(page, 0, 'simulated_on', true);
+    assert.ok((await intensity(1)) > 0);
+    const full = await intensity(2);
+    await simulate(page, 1, 'simulated_brightness', 10);
+    assert.ok((await intensity(2)) < full / 5);
+    assert.equal(await intensity(3), 0, 'the template of the real state');
+    await simulate(page, 2, 'simulated_on', true);
+    assert.ok((await intensity(3)) > 0, 'on, though the template makes off of it');
+    await press(page, 'Turn off');
+    assert.equal(await intensity(1), 0);
+    assert.equal(await intensity(2), full, 'as bright as before');
+    assert.equal(await intensity(3), 0);
+    // Paused, and built again: the picture, until something is simulated.
+    await page.evaluate(() => {
+      window.__ed._setPaused(true);
+      window.__build(window.__ed._config);
+    });
+    await until(page, () => window.__card._pausedEl, null, 'the picture of the pause');
+    await simulate(page, 0, 'simulated_on', true);
+    await rebuilt(page);
+    assert.ok((await intensity(1)) > 0, 'the model, simulated');
+    assert.equal(await page.evaluate(() => window.__ed._paused), true, 'the pause stays');
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'a card of the dashboard, also in edit mode, follows neither Configure nor the simulation, and its taps work',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await openEditor(simulatorHouse(), simulatorStates());
+    await page.evaluate(async () => {
+      for (const [name, preview] of [
+        ['__plain', false],
+        ['__editing', true],
+      ]) {
+        const card = document.createElement('floor3d-card');
+        card.setConfig(JSON.parse(JSON.stringify(window.__card._config)));
+        card.preview = preview;
+        card.editMode = false; // no prompt with the name of the object
+        card.hass = window.__hass();
+        const view = document.createElement('hui-view');
+        view.style.cssText = 'display: block; position: fixed; left: 0; top: 0; width: 860px; height: 640px';
+        view.append(card);
+        document.body.append(view);
+        window[name] = card;
+      }
+    });
+    for (const name of ['__plain', '__editing'])
+      await page.waitForFunction((name) => window[name]._modelready, name, { timeout: 120000 });
+    await simulate(page, 0, 'simulated_on', false);
+    await simulate(page, 1, 'simulated_open', true);
+    assert.equal((await scene(page)).lamp, 0, 'the preview is simulated');
+    for (const name of ['__plain', '__editing']) {
+      const before = (await asked(page)).length;
+      const result = await page.evaluate(async (name) => {
+        const card = window[name];
+        card.hass = window.__hass();
+        const at = (p) => {
+          const v = new card._camera.position.constructor(...p)
+            .applyMatrix4(card._bboxmodel.matrixWorld)
+            .project(card._camera);
+          const r = card._renderer.domElement.getBoundingClientRect();
+          return { clientX: r.left + ((v.x + 1) / 2) * r.width, clientY: r.top + ((1 - v.y) / 2) * r.height };
+        };
+        const event = { pointerId: 1, isPrimary: true, button: 0, bubbles: true, pointerType: 'mouse' };
+        ['pointerdown', 'pointerup'].forEach((type) =>
+          card._content.dispatchEvent(new PointerEvent(type, { ...event, ...at([345, 260, 455]) })),
+        );
+        card.shadowRoot.querySelector('.f3d-marker').click();
+        return {
+          same: card._hass === window.__hass(),
+          lit: card._scene.getObjectByName('lamp_1_light').intensity > 0,
+          notice: !!card.shadowRoot.querySelector('.f3d-simulation'),
+          picking: card._picking,
+          pointer: card._renderer.domElement.style.cursor === 'pointer',
+          layer: card.shadowRoot.querySelector('.f3d-markers').classList.contains('picking'),
+        };
+      }, name);
+      assert.deepEqual(
+        result,
+        { same: true, lit: true, notice: false, picking: false, pointer: false, layer: false },
+        name,
+      );
+      const now = (await asked(page)).length;
+      assert.ok(now >= before + 2, name + ': the lamp toggled and the marker opened');
+    }
+    assert.deepEqual(
+      (await page.evaluate(() => window.__calls)).map((c) => c.slice(0, 2)),
+      [
+        ['light', 'toggle'],
+        ['light', 'toggle'],
+      ],
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Configure and Live: in Live the preview has no tools and its gestures work, with the real states; back in Configure the camera is where it was and the taps are for the editor',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = simulatorHouse();
+    const { page, errors } = await openEditor(config, simulatorStates());
+    const camera = () =>
+      page.evaluate(() => ({
+        position: window.__card._camera.position.toArray().map((v) => Math.round(v * 10) / 10),
+        target: window.__card._controls.target.toArray().map((v) => Math.round(v * 10) / 10),
+      }));
+    const pressed = () =>
+      page.evaluate(() =>
+        [...window.__ed.shadowRoot.querySelectorAll('.mode button')].map((b) => [
+          b.textContent.trim(),
+          b.getAttribute('aria-pressed'),
+        ]),
+      );
+    // The name of the object under the mouse: a tool of the preview.
+    const names = async (point) => {
+      const [x, y] = await projected(page, point);
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(300);
+      return page.evaluate(() => {
+        const box = window.__card.shadowRoot.querySelector('.f3d-name-box');
+        return !!box && !box.hidden;
+      });
+    };
+    assert.deepEqual(await pressed(), [
+      ['Configure', 'true'],
+      ['Live', 'false'],
+    ]);
+    // The dashboard is in edit mode while a card is edited: a tap asked the name of the object with a prompt.
+    const prompts = [];
+    page.on('dialog', (dialog) => {
+      prompts.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await page.evaluate(() => {
+      window.__card.editMode = true;
+      window.__same = window.__card;
+      window.__card._camera.position.set(200, 900, 700);
+      window.__card._controls.update();
+    });
+    const before = await camera();
+    await tapOn(page, AT.table);
+    await simulate(page, 0, 'simulated_on', false);
+    assert.equal(await names(AT.bed), true);
+    assert.equal((await shown(page)).outlined, 1);
+    // Live.
+    await press(page, 'Live');
+    assert.deepEqual(await pressed(), [
+      ['Configure', 'false'],
+      ['Live', 'true'],
+    ]);
+    assert.deepEqual(await camera(), before, 'the camera stays');
+    assert.deepEqual(await scene(page), REAL, 'the simulation is over');
+    const tools = () =>
+      page.evaluate(() => ({
+        outlined: window.__card._highlightHelpers.length,
+        notice: !!window.__card.shadowRoot.querySelector('.f3d-simulation'),
+        forms: window.__ed.shadowRoot.querySelectorAll('ha-form').length,
+        pointer: window.__card._renderer.domElement.style.cursor === 'pointer',
+        markers: window.__card.shadowRoot.querySelector('.f3d-markers').classList.contains('picking'),
+      }));
+    const none = { outlined: 0, notice: false, forms: 0, pointer: false, markers: false };
+    assert.deepEqual(await tools(), none);
+    assert.equal(await names(AT.bed), false);
+    await tapOn(page, AT.lamp_1);
+    await tapOn(page, [1050, 220, 850]); // the wardrobe: its tap_action
+    await page.evaluate(() => window.__card.shadowRoot.querySelector('.f3d-marker').click());
+    const what = async () =>
+      (await page.evaluate(() => [...window.__calls, ...window.__asked.filter(([type]) => type !== 'haptic')])).map(
+        ([a, b]) => [a, b.action || b.entityId || b],
+      );
+    const done = [
+      ['light', 'toggle'],
+      ['hass-action', 'tap'],
+      ['hass-more-info', 'binary_sensor.door'],
+    ];
+    assert.deepEqual(await what(), done, 'the gestures of the card');
+    assert.deepEqual(prompts, []);
+    // A new preview (Home Assistant builds it again) is in Live too.
+    assert.equal(await page.evaluate(() => window.__card === window.__same), true, 'not built again until now');
+    await page.evaluate(() => window.__build(window.__ed._config));
+    await rebuilt(page);
+    assert.deepEqual(await tools(), none);
+    // The camera moved in Live: Configure finds it there, and where it was working.
+    await page.evaluate(() => {
+      window.__card._camera.position.set(-100, 950, 600);
+      window.__card._controls.update();
+    });
+    const moved = await camera();
+    await press(page, 'Configure');
+    assert.deepEqual(await camera(), moved);
+    assert.equal((await shown(page)).entity, 'light.lamp_1', 'the entity that was open');
+    await tapOn(page, AT.table);
+    assert.equal((await shown(page)).title, 'New entity');
+    assert.deepEqual(await what(), done, 'nothing more is asked');
+    assert.deepEqual(await sent(page), [], 'the mode is not in the configuration');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'Live: a change still waiting goes first, also of an open object group; a paused preview shows the model; the next editor starts in Configure',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      sun: 'no',
+      shadow: 'no',
+      click: 'yes',
+      entities: lamps(1),
+      object_groups: [{ object_group: 'furniture', objects: [] }],
+    });
+    const { page, errors } = await openEditor(config);
+    await page.evaluate(async () => {
+      const ed = window.__ed;
+      ed._edit('object_groups', 0);
+      await ed.updateComplete;
+      ed._startPick({ path: ['object_groups', 0, 'objects'], add: true });
+    });
+    await tapOn(page, AT.table);
+    assert.deepEqual(await sent(page), []);
+    await press(page, 'Live');
+    const groups = (await sent(page)).map((c) => c.object_groups[0].objects);
+    assert.deepEqual(groups, [['table']]);
+    await rebuilt(page);
+    assert.deepEqual(
+      await page.evaluate(() => [window.__card._pickMode, window.__card._picking, !!window.__ed._picking]),
+      [false, false, false],
+    );
+    await press(page, 'Configure');
+    assert.equal((await shown(page)).title, 'Object group', 'the group is still open');
+    await page.evaluate(() => {
+      window.__ed._setPaused(true);
+      window.__build(window.__ed._config);
+    });
+    await until(page, () => window.__card._pausedEl, null, 'the picture of the pause');
+    await press(page, 'Live');
+    await rebuilt(page);
+    await tapOn(page, AT.lamp_1);
+    assert.deepEqual(await page.evaluate(() => window.__calls.length), 1);
+    await page.evaluate(() => window.__edit(window.__ed._config));
+    await rebuilt(page);
+    await tapOn(page, AT.lamp_1);
+    assert.equal((await shown(page)).entity, 'light.lamp_1', 'a new editor is in Configure');
+    assert.deepEqual(await page.evaluate(() => window.__calls.length), 1);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'simulator: ended while the preview is out of sight, nothing of it is left when it is seen again; the label of a room; an entity that changes type or goes is no longer simulated',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = simulatorHouse();
+    config.entities.push({
+      entity: 'light.lamp_1',
+      type3d: 'room',
+      object_id: 'floor_bed',
+      room: { attribute: 'brightness' },
+    });
+    const { page, errors } = await openEditor(config, simulatorStates());
+    await scene(page);
+    const sight = async (seen) => {
+      await page.evaluate((seen) => (document.getElementById('wrap').style.marginLeft = seen ? '' : '-3000px'), seen);
+      await until(page, (seen) => window.__card._isVisible === seen, seen, 'the card knows whether it is seen');
+    };
+    await sight(false);
+    await simulate(page, 1, 'simulated_open', true);
+    await simulate(page, 2, 'simulated_position', 75);
+    await page.evaluate(() => {
+      const card = window.__card;
+      const invalidate = card._invalidateShadows.bind(card);
+      window.__shadows = 0;
+      card._invalidateShadows = () => {
+        window.__shadows++;
+        invalidate();
+      };
+    });
+    await press(page, 'Turn off');
+    assert.ok((await page.evaluate(() => window.__shadows)) > 0, 'the shadows follow what was put back');
+    await sight(true);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await scene(page), REAL, 'the door and the shade where the real states say');
+    // Open, then closed, out of sight.
+    await sight(false);
+    await simulate(page, 1, 'simulated_open', true);
+    await fill(page, 'simulated_open', false);
+    await sight(true);
+    await page.waitForTimeout(300);
+    assert.equal((await scene(page)).door, 0);
+    await press(page, 'Turn off');
+    // The label of a room that shows an attribute of the light, in a preview made while it is simulated.
+    const label = () => page.evaluate(() => String(window.__card._texts._spritetext[3]));
+    await simulate(page, 0, 'simulated_brightness', 10);
+    await page.evaluate(() => window.__build(window.__ed._config));
+    await rebuilt(page);
+    assert.equal(await label(), '26');
+    await press(page, 'Turn off');
+    assert.equal(await label(), '255');
+    // Another type, then taken out: the notice goes with the last one simulated.
+    await simulate(page, 0, 'simulated_on', false);
+    await simulate(page, 1, 'simulated_open', true);
+    await fill(page, 'type3d', 'gesture');
+    await page.evaluate(() => window.__ed._flush());
+    await rebuilt(page);
+    assert.equal((await notices(page)).editor, NOTICE);
+    assert.equal(await page.evaluate(() => window.__card._hass.states['binary_sensor.door'].state), 'off');
+    await page.evaluate(() => window.__ed._removeItem('entities', 0));
+    assert.deepEqual(await notices(page), { preview: null, editor: null });
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);

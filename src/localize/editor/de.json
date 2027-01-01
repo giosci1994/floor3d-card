@@ -243,7 +243,12 @@
     "weather_clouds": "Wolken",
     "weather_clouds_opacity": "Deckkraft der Wolken",
     "weather_clouds_house": "Wolken über dem Haus",
-    "weather_clouds_radius": "Wie weit die Wolken reichen"
+    "weather_clouds_radius": "Wie weit die Wolken reichen",
+    "simulated_on": "Eingeschaltet",
+    "simulated_brightness": "Helligkeit",
+    "simulated_color": "Farbe",
+    "simulated_open": "Offen",
+    "simulated_position": "Position (0 % geschlossen)"
   },
   "helpers": {
     "path": "Zum Beispiel /local/floor3d/",
@@ -567,7 +572,8 @@
     "camera_place": "Position auf der Karte",
     "camera_popup_on": "Erscheint bei",
     "marker_place": "Platz im Modell",
-    "image_overrides": "Bild nach dem Zustand einer anderen Entität"
+    "image_overrides": "Bild nach dem Zustand einer anderen Entität",
+    "simulator": "In der Vorschau ausprobieren"
   },
   "ui": {
     "loading": "Wird geladen…",
@@ -639,6 +645,16 @@
     "marker_not_placed": "Nicht platziert",
     "tap_marker_point": "Tippe auf den Punkt des Modells, an den die Markierung kommt",
     "marker_or_object": "Oder über einem Objekt: die Markierung bleibt darüber, auch wenn es sich bewegt",
-    "add_override": "Bild hinzufügen"
+    "add_override": "Bild hinzufügen",
+    "configure_hint": "Tippe in der Vorschau auf ein Objekt, um seine Entität zu öffnen oder eine dafür anzulegen.",
+    "title_new_entity": "Neue Entität",
+    "draft_hint": "Noch keine Entität verwendet {id}. Wähle die Entität und dann ihren Typ: Solange keine Entität gewählt ist, wird nichts hinzugefügt, und Zurück lässt alles, wie es war.",
+    "shared_object": "{count} Entitäten verwenden {id}: Tippe in der Vorschau noch einmal darauf, um die nächste zu öffnen.",
+    "simulating": "Simulation aktiv: Nichts geht an Home Assistant",
+    "stop_simulation": "Ausschalten",
+    "simulator_hint": "Nur die Vorschau ändert sich: Home Assistant erhält keinen Befehl, und nichts wird gespeichert.",
+    "mode_configure": "Einrichten",
+    "mode_live": "Live",
+    "live_hint": "Die Vorschau ist die Karte wie auf dem Dashboard: Tippen und Gesten lösen wirklich aus, was du eingestellt hast. Zum Ändern zurück zu Einrichten."
   }
 }

@@ -48,6 +48,7 @@ export interface BoxesHost {
   readonly selectionbar?: HTMLElement;
   readonly rooms: BoxRoom[];
   readonly shownStatus?: StatusKind; // the kind of the status box outlined in the model
+  readonly picking: boolean; // next to the editor, which takes the taps: nothing is asked of Home Assistant
   t(key: string, vars?: { [name: string]: string | number }): string;
   language(): string;
   num(value: unknown, fallback: number): number;
@@ -264,7 +265,7 @@ export class CornerBoxes {
   }
 
   public moreInfo(entityId?: string): void {
-    if (entityId) fireEvent(this.host.element, 'hass-more-info', { entityId });
+    if (entityId && !this.host.picking) fireEvent(this.host.element, 'hass-more-info', { entityId });
   }
 
   // An action of Home Assistant (tap_action...) of an entity, run by Home Assistant as for its own
@@ -275,7 +276,7 @@ export class CornerBoxes {
     which: 'tap' | 'hold' | 'double_tap',
   ): void {
     const wanted = actions[(which + '_action') as 'tap_action'];
-    if (!wanted || wanted.action === 'none') return;
+    if (!wanted || wanted.action === 'none' || this.host.picking) return;
     const config: any = { entity: entityId };
     (['tap', 'hold', 'double_tap'] as const).forEach((kind) => {
       const action = actions[(kind + '_action') as 'tap_action'];
