@@ -4,7 +4,7 @@ import { HomeAssistant, LovelaceCardEditor, fireEvent, forwardHaptic } from './h
 // The editor is loaded on demand by getConfigElement(): devices that only show the card never download it.
 import { HassEntity } from 'home-assistant-js-websocket';
 import { createObjectGroupConfigArray, getLovelace } from './helpers';
-import { isObject, matchObjects, normalizeConfig, objectPattern, switchOn } from './config';
+import { isObject, matchObjects, modelOf, normalizeConfig, objectPattern, switchOn } from './config';
 import type { ActionConfig, Floor3dCardConfig, EntityConfig, EntityObjects } from './types';
 import { CARD_VERSION, EDITOR_EVENT, PREVIEW_EVENT } from './const';
 import { PreviewMode, previewState } from './preview';
@@ -1257,7 +1257,7 @@ export class Floor3dCard extends LitElement {
   private _onEditor(detail: any): void {
     if (!detail || !this._isEditorPreview()) return;
     if (detail.request === 'objects' && this._modelready) {
-      this._toEditor({ objects: this._modelObjectNames() });
+      this._toEditor({ objects: this._modelObjectNames(), model: modelOf(this._config) });
       if (this._shadowStatus) this._toEditor({ shadows: this._shadowStatus });
     }
     if (detail.request === 'camera') {
@@ -1930,7 +1930,7 @@ export class Floor3dCard extends LitElement {
     if (this._content && this._renderer) {
       this._modelready = true;
       this._showRestoring(false);
-      this._toEditor({ objects: this._modelObjectNames() });
+      this._toEditor({ objects: this._modelObjectNames(), model: modelOf(this._config) });
       this._levelbar = document.createElement('div');
       this._zoombar = document.createElement('div');
       this._selectionbar = document.createElement('div');

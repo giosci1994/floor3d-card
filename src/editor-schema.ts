@@ -220,6 +220,7 @@ export const SECTIONS: Section[] = [
             ]
           : []),
       ],
+      'weather_simulator',
       'status',
       [row(bool('status_show'), corners('status_position'))],
       'energy',
@@ -395,12 +396,46 @@ export const entityActionsSchema = (entity?: any): Schema[] => [
   text('entity_template'),
 ];
 
-// The simulator of an entity (simulation.ts): what can be tried on it in the preview.
+// The conditions of the weather entities of Home Assistant, from a clear sky to snow.
+export const CONDITIONS = [
+  'sunny',
+  'clear-night',
+  'partlycloudy',
+  'cloudy',
+  'fog',
+  'windy',
+  'windy-variant',
+  'rainy',
+  'pouring',
+  'lightning',
+  'lightning-rainy',
+  'hail',
+  'snowy',
+  'snowy-rainy',
+  'exceptional',
+];
+
+// The simulator of an entity, or of the weather (simulation.ts): what can be tried on it in the preview.
 export const simulatorSchema = (simulator: Simulator, on = true): Schema[] => {
   const percent = (name: string, min: number): Schema =>
     num(name, { mode: 'slider', min, max: 100, step: 1, unit_of_measurement: '%' });
   if (simulator?.kind === 'door') return [bool('simulated_open')];
   if (simulator?.kind === 'cover') return [percent('simulated_position', 0)];
+  if (simulator?.kind === 'weather')
+    return [
+      { ...choice('simulated_condition', CONDITIONS), required: true },
+      percent('simulated_clouds', 0),
+      row(
+        num('simulated_wind', {
+          mode: 'slider',
+          min: 0,
+          max: simulator.unit === 'm/s' ? 30 : 100,
+          step: 1,
+          unit_of_measurement: simulator.unit,
+        }),
+        num('simulated_wind_from', { mode: 'slider', min: 0, max: 360, step: 1, unit_of_measurement: '°' }),
+      ),
+    ];
   if (simulator?.kind !== 'light') return [];
   return [
     bool('simulated_on'),

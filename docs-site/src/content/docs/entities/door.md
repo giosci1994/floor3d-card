@@ -20,7 +20,7 @@ A door or a window opens while its entity is `on`, `open` or `opening` (a contac
 
 | Option | Default | |
 | --- | --- | --- |
-| `doortype` | `swing` | `swing`: it turns on its hinge; `slide`: it slides. |
+| `doortype` | required | `swing`: it turns on its hinge; `slide`: it slides. |
 | `side` | | `left`, `right`, `up` or `down`: the edge it turns around, or the way it slides. |
 | `direction` | | `inner` or `outer`: the way it turns. |
 | `degrees` | `90` | How far a swing door opens. |

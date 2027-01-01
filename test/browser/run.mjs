@@ -5940,23 +5940,27 @@ test(
           objects,
         };
       });
-    // The first round makes every program the effects need.
-    for (const state of cycle) {
-      await setWeather(page, state, { wind_bearing: 45, wind_speed: 20 });
-      await page.evaluate(() => {
+    // A few frames, and with lightning a strike, drawn: the GPU gets the geometry of the bolt at the
+    // first one, which by itself comes after a second or more, on a slow computer after the first
+    // measure. True if the bolt was drawn.
+    const play = () =>
+      page.evaluate(() => {
         const fx = window.__card._weatherFx;
         for (let f = 0; f < 5; f++) fx.step(1 / 60, 1000 + f * 17);
+        fx._strikeAt = 0; // the next strike is due
+        fx.step(1 / 60, performance.now());
         window.__card._render();
+        return fx._bolt.visible;
       });
+    // The first round makes every program and geometry the effects need.
+    for (const state of cycle) {
+      await setWeather(page, state, { wind_bearing: 45, wind_speed: 20 });
+      assert.equal(await play(), state.startsWith('lightning'), state + ': a strike only with lightning');
     }
     const first = await memory();
     for (let k = 0; k < 20; k++) {
       await setWeather(page, cycle[k % cycle.length], { wind_bearing: (k * 40) % 360, wind_speed: 5 + k });
-      await page.evaluate(() => {
-        const fx = window.__card._weatherFx;
-        for (let f = 0; f < 5; f++) fx.step(1 / 60, 1000 + f * 17);
-        window.__card._render();
-      });
+      await play();
     }
     assert.deepEqual(await memory(), first, 'geometries, textures, programs and objects as before 20 changes');
     assert.deepEqual(errors, []);
@@ -8723,6 +8727,615 @@ test(
     await sight(true);
     near(await box(), tilted, 'the simulation ended out of sight');
     assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+// --- The weather tried in the editor ----------------------------------------------------------------
+
+// The house with a lamp, the weather box with a forecast, the effects, and the sky behind it.
+const weatherEditor = (extra = {}) =>
+  simulatorHouse({ weather: 'weather.home', weather_effects: 'yes', backgroundColor: 'sky', ...extra });
+const FORECAST = [{ datetime: '2026-06-02T10:00:00+00:00', condition: 'fog', temperature: 24, templow: 15 }];
+const weatherEditorStates = () => ({
+  ...simulatorStates(),
+  ...states({
+    'light.lamp_1': { state: 'on', attributes: { brightness: 255, rgb_color: [255, 255, 255] } },
+    'weather.home': {
+      state: 'cloudy',
+      attributes: { temperature: 12, cloud_coverage: 88, wind_speed: 10, wind_bearing: 90, forecast: FORECAST },
+    },
+  }),
+});
+// The section of the weather open, and its fields.
+const openWeather = (page) =>
+  page.evaluate(async () => {
+    window.__ed._back();
+    window.__ed._expanded = ['boxes'];
+    await window.__ed.updateComplete;
+  });
+const tryWeather = async (page, name, value) => {
+  await openWeather(page);
+  await fill(page, name, value);
+};
+// What a card shows of the weather: the effects, the box, the sky.
+const weatherOn = (page, name = '__card') =>
+  page.evaluate((name) => {
+    const card = window[name];
+    const fx = card._weatherFx;
+    const box = card._boxes.element('weather');
+    return {
+      rain: !!fx._rain?.visible,
+      snow: !!fx._snow?.visible,
+      clouds: !!fx._clouds?.visible,
+      lightning: fx._look.lightning,
+      icon: box?.querySelector('.now ha-icon').getAttribute('icon'),
+      temperature: box?.querySelector('.now span').textContent,
+      forecast: box?.querySelector('.item ha-icon')?.getAttribute('icon'),
+      sky: card._env.skyBackground(),
+    };
+  }, name);
+const CLOUDY = { rain: false, snow: false, clouds: true, lightning: false, icon: 'mdi:weather-cloudy' };
+const same = (found, expected, message) =>
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map((key) => [key, found[key]])), expected, message);
+const simulatedWeather = (page) =>
+  page.evaluate(() => {
+    const has = (schema) => schema.some((s) => (s.schema ? has(s.schema) : s.name === 'simulated_condition'));
+    return [...window.__ed.shadowRoot.querySelectorAll('.simulator ha-form')].find((f) => has(f.schema))?.data;
+  });
+
+test(
+  'simulator of the weather: rain, snow, a storm and a clear sky show in the preview, in the effects, the box and the sky; the clouds and the wind too; no command leaves',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = weatherEditor();
+    const { page, errors } = await openEditor(config, weatherEditorStates());
+    same(await weatherOn(page), CLOUDY, 'the real weather');
+    await openWeather(page);
+    assert.deepEqual(await simulatedWeather(page), {
+      simulated_condition: 'cloudy',
+      simulated_clouds: 88,
+      simulated_wind: 10,
+      simulated_wind_from: 90,
+    });
+    const skies = [(await weatherOn(page)).sky];
+    const look = (rain, snow, clouds, lightning, icon) => ({ rain, snow, clouds, lightning, icon: 'mdi:' + icon });
+    for (const [condition, expected] of [
+      ['rainy', look(true, false, true, false, 'weather-rainy')],
+      ['snowy', look(false, true, true, false, 'weather-snowy')],
+      ['lightning-rainy', look(true, false, true, true, 'weather-lightning-rainy')],
+      ['sunny', look(false, false, false, false, 'weather-sunny')],
+    ]) {
+      await fill(page, 'simulated_condition', condition);
+      const now = await weatherOn(page);
+      same(now, { ...expected, temperature: '12°', forecast: 'mdi:weather-fog' }, condition);
+      skies.push(now.sky);
+    }
+    assert.notEqual(skies[0], skies[4], 'the sky clears');
+    assert.equal((await simulatedWeather(page)).simulated_clouds, 0, 'a clear sky has no clouds');
+    assert.deepEqual(await notices(page), { preview: NOTICE, editor: NOTICE });
+    // The same condition with other clouds and another wind.
+    await fill(page, 'simulated_clouds', 100);
+    assert.notEqual((await weatherOn(page)).sky, skies[4], 'the clouds grey the sky');
+    await fill(page, 'simulated_condition', 'pouring');
+    await fill(page, 'simulated_wind', 50);
+    await fill(page, 'simulated_wind_from', 270);
+    const west = await page.evaluate(() => window.__card._weatherFx._wind);
+    await fill(page, 'simulated_wind_from', 90);
+    const east = await page.evaluate(() => window.__card._weatherFx._wind);
+    assert.equal(west.strength, 1, 'a gale');
+    assert.ok(west.x * east.x + west.z * east.z < -0.99, 'the other way: ' + JSON.stringify([west, east]));
+    // Every gesture on the box and on the model, and a service called straight from the hass of the card.
+    await page.evaluate(() => {
+      const card = window.__card;
+      const box = card._boxes.element('weather');
+      box.click();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      return card._hass.callService('weather', 'get_forecasts', { entity_id: 'weather.home' });
+    });
+    const [x, y] = await projected(page, AT.lamp_1);
+    await page.mouse.dblclick(x, y);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    assert.deepEqual(await asked(page), [], 'no command');
+    assert.deepEqual(await sent(page), [], 'nothing in the configuration');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(window.__ed._held)), config);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'simulator of the weather: it stays over a real weather, a new preview and the changes of the entities; Turn off shows the real one of that moment, with the lamp; Live and closing the editor end it',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = weatherEditor();
+    const { page, errors } = await openEditor(config, weatherEditorStates());
+    const lamp = () => page.evaluate(() => window.__card._scene.getObjectByName('lamp_1_light').intensity > 0);
+    const RAIN = { rain: true, snow: false, icon: 'mdi:weather-rainy' };
+    const SNOW = { rain: false, snow: true, icon: 'mdi:weather-snowy' };
+    await tryWeather(page, 'simulated_condition', 'rainy');
+    await simulate(page, 0, 'simulated_on', false);
+    same(await weatherOn(page), RAIN);
+    assert.equal(await lamp(), false, 'the lamp is simulated too');
+    await setWeather(page, 'snowy', { cloud_coverage: 70, temperature: -2 });
+    same(await weatherOn(page), { ...RAIN, temperature: '-2°' }, 'a real weather comes: the simulation stays');
+    // Changes of the configuration: an entity goes, a new preview comes.
+    await page.evaluate(() => window.__ed._removeItem('entities', 2));
+    await until(page, () => window.__sent.length === 1, null, 'the change goes');
+    await rebuilt(page);
+    same(await weatherOn(page), RAIN, 'the new preview');
+    assert.equal(await lamp(), false);
+    const without = { ...config, entities: config.entities.slice(0, 2) };
+    ['sun', 'shadow'].forEach((key) => delete without[key]); // the defaults are left out, as always
+    assert.deepEqual(await sent(page), [without], 'the entity taken out, and nothing of the simulation');
+    await press(page, 'Turn off');
+    same(await weatherOn(page), { ...SNOW, temperature: '-2°' }, 'the real weather of this moment');
+    assert.equal(await lamp(), true, 'and the real lamp');
+    assert.deepEqual(await notices(page), { preview: null, editor: null });
+    await page.evaluate(() => (window.__ed.hass = window.__hass())); // as Home Assistant does
+    await openWeather(page);
+    assert.equal((await simulatedWeather(page)).simulated_condition, 'snowy', 'the fields follow');
+    // The weather alone, without its entity among the others; then another weather entity.
+    await fill(page, 'simulated_condition', 'sunny');
+    await page.evaluate(() => window.__ed._removeItem('entities', 0));
+    same(await weatherOn(page), { snow: false, icon: 'mdi:weather-sunny' });
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, weather: 'weather.other' }));
+    assert.deepEqual(await notices(page), { preview: null, editor: null }, 'not the weather of the card any more');
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, weather: 'weather.home' }));
+    await until(page, () => window.__sent.length === 2, null, 'the change goes');
+    await rebuilt(page);
+    // Live, then closing the editor.
+    await tryWeather(page, 'simulated_condition', 'rainy');
+    same(await weatherOn(page), RAIN);
+    await press(page, 'Live');
+    same(await weatherOn(page), SNOW, 'Live: the real weather');
+    await press(page, 'Configure');
+    same(await weatherOn(page), SNOW);
+    await tryWeather(page, 'simulated_condition', 'rainy');
+    await page.evaluate(() => window.__ed.remove());
+    same(await weatherOn(page), SNOW, 'closing the editor ends it');
+    assert.equal(await page.evaluate(() => !!window.__card.shadowRoot.querySelector('.f3d-simulation')), false);
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'simulator of the weather: a card of the dashboard, also in edit mode, shows the real weather',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await openEditor(weatherEditor(), weatherEditorStates());
+    await page.evaluate(() => {
+      for (const [name, preview] of [
+        ['__plain', false],
+        ['__editing', true],
+      ]) {
+        const card = document.createElement('floor3d-card');
+        card.setConfig(JSON.parse(JSON.stringify(window.__card._config)));
+        card.preview = card.editMode = preview;
+        card.hass = window.__hass();
+        const view = document.createElement('hui-view');
+        view.style.cssText = 'display: block; width: 860px; height: 640px';
+        view.append(card);
+        document.body.append(view);
+        window[name] = card;
+      }
+    });
+    for (const name of ['__plain', '__editing'])
+      await page.waitForFunction((name) => window[name]._modelready, name, { timeout: 120000 });
+    await tryWeather(page, 'simulated_condition', 'snowy');
+    same(await weatherOn(page), { snow: true, icon: 'mdi:weather-snowy' }, 'the preview');
+    for (const name of ['__plain', '__editing']) {
+      await page.evaluate((name) => (window[name].hass = window.__hass()), name);
+      same(await weatherOn(page, name), CLOUDY, name);
+      assert.deepEqual(
+        await page.evaluate((name) => {
+          const card = window[name];
+          return [card._hass === window.__hass(), !!card.shadowRoot.querySelector('.f3d-simulation')];
+        }, name),
+        [true, false],
+        name,
+      );
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'simulator of the weather: without weather_effects nothing falls and a line says why; the layer of clouds follows it; no simulator without a weather entity; on a phone it fits',
+  { timeout: TIMEOUT },
+  async () => {
+    const hints = (page) =>
+      page.evaluate(() =>
+        [...window.__ed.shadowRoot.querySelectorAll('.simulator .hint')].map((h) => h.textContent.trim()),
+      );
+    const off = weatherEditor({ weather_effects: 'no' });
+    const { page, errors } = await openEditor(off, weatherEditorStates(), { width: 390, height: 760, narrow: true });
+    await tryWeather(page, 'simulated_condition', 'lightning-rainy');
+    same(await weatherOn(page), { rain: false, clouds: false, icon: 'mdi:weather-lightning-rainy' });
+    assert.equal(await page.evaluate(() => !!window.__card._scene.getObjectByName('f3d_weather')), false);
+    assert.ok((await hints(page))[0].startsWith('Weather in 3D is off'), (await hints(page)).join(' | '));
+    assert.ok(
+      await page.evaluate(() => window.__ed.scrollWidth <= document.documentElement.clientWidth),
+      'nothing wider than the phone',
+    );
+    // The effects on, as one layer: the line goes, the layer is as thick as the clouds tried.
+    await page.evaluate(() =>
+      window.__ed._update({ ...window.__ed._config, weather_effects: 'yes', weather_clouds: 'layer' }),
+    );
+    await until(page, () => window.__sent.length === 1, null, 'the change goes');
+    await rebuilt(page);
+    await tryWeather(page, 'simulated_clouds', 40);
+    assert.equal((await hints(page)).length, 1);
+    assert.equal(await page.evaluate(() => window.__card._weatherFx._layer._uniforms.uCover.value), 0.4);
+    // Puffs without the sky behind them: how many clouds there are doesn't show, and a line says so.
+    await page.evaluate(() =>
+      window.__ed._update({ ...window.__ed._config, weather_clouds: 'puffs', backgroundColor: '#121212' }),
+    );
+    await openWeather(page);
+    assert.ok((await hints(page))[0].startsWith('The puffs of cloud'), (await hints(page)).join(' | '));
+    // No weather, one that is not there, and an entity that is no weather.
+    for (const weather of [undefined, 'weather.gone', 'light.lamp_1']) {
+      await page.evaluate(() => window.__ed._update({ ...window.__ed._config, weather: 'weather.home' }));
+      await tryWeather(page, 'simulated_condition', 'snowy');
+      assert.equal((await notices(page)).editor, NOTICE);
+      await page.evaluate((weather) => window.__ed._update({ ...window.__ed._config, weather }), weather);
+      await openWeather(page);
+      assert.equal(await simulatedWeather(page), undefined, String(weather));
+      assert.deepEqual(await notices(page), { preview: null, editor: null }, String(weather));
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+// --- The problems of the configuration, in the editor -----------------------------------------------
+
+// The panel: its count, its lines (where, what), and what else it says.
+const problems = (page) =>
+  page.evaluate(async () => {
+    await window.__ed.updateComplete;
+    const panel = window.__ed.shadowRoot.querySelector('.problems');
+    if (!panel) return null;
+    const text = (el) => el?.textContent.trim().replace(/\s+/g, ' ');
+    return {
+      count: text(panel.querySelector('.count')),
+      lines: [...panel.querySelectorAll('.problem .what')].map((w) => [...w.children].map(text).join(': ')),
+      all: text(panel.querySelector('.all')),
+      hint: text(panel.querySelector('.hint')),
+    };
+  });
+// A tap on the line with this text, and where it goes: the item or the sections open, and the fields of
+// the form that is outlined.
+const openProblem = async (page, text) => {
+  await page.evaluate((text) => {
+    const lines = [...window.__ed.shadowRoot.querySelectorAll('.problem')];
+    const line = lines.find((l) => l.textContent.includes(text));
+    if (!line) throw new Error('no problem ' + text);
+    line.click();
+  }, text);
+  await until(
+    page,
+    () => [...window.__ed.shadowRoot.querySelectorAll('ha-form, .rows')].some((el) => el.getAnimations().length),
+    null,
+    'a field is outlined: ' + text,
+  );
+  return page.evaluate(() => {
+    const root = window.__ed.shadowRoot;
+    const names = (schema) => schema.flatMap((s) => (s.schema ? names(s.schema) : [s.name]));
+    const form = [...root.querySelectorAll('ha-form, .rows')].find((el) => el.getAnimations().length);
+    return {
+      title: root.querySelector('.subheader .title')?.textContent.trim(),
+      index: window.__ed._view.index,
+      expanded: window.__ed._expanded,
+      fields: form.schema ? names(form.schema) : 'rows',
+    };
+  });
+};
+const back = (page) => page.evaluate(() => window.__ed._back());
+
+test(
+  'problems: one line for each error of the configuration; a tap opens its item and its field; once corrected it goes and the others stay',
+  { timeout: TIMEOUT },
+  async () => {
+    const lamp = { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1' };
+    const config = house({
+      sun: 'no',
+      shadow: 'no',
+      weather: 'weather.gone',
+      rooms: [{ name: 'Living', object_id: 'floor_gone', temperature: 'sensor.t_living' }],
+      entities: [
+        lamp,
+        { entity: 'light.gone', type3d: 'light', object_id: 'lamp_2' },
+        { entity: 'light.lamp_3', type3d: 'light', object_id: 'lamp_99' },
+        { entity: 'light.lamp_4', type3d: 'light', object_id: '<lamps>' },
+        { entity: 'light.lamp_5', type3d: 'light' },
+        { entity: 'light.lamp_6', object_id: 'lamp_6' },
+      ],
+    });
+    const { page, errors } = await openEditor(config);
+    const lines = [
+      ['weather.gone is not in Home Assistant', 'Boxes'],
+      ['light.gone is not in Home Assistant', 'Entity · light.gone'],
+      ['lamp_99 is not in the model', 'Entity · light.lamp_3'],
+      ['The object group lamps', 'Entity · light.lamp_4'],
+      ['No object chosen', 'Entity · light.lamp_5'],
+      ['No type chosen', 'Entity · light.lamp_6'],
+      ['floor_gone is not in the model', 'Room · Living'],
+    ];
+    await page.evaluate(() => (window.__ed._allProblems = true));
+    let panel = await problems(page);
+    assert.equal(panel.count, '7 problems to fix');
+    assert.equal(panel.lines.length, 7);
+    lines.forEach(([what, where], k) => {
+      assert.ok(panel.lines[k].includes(what), panel.lines[k] + ' instead of ' + what);
+      if (k) assert.ok(panel.lines[k].startsWith(where + ': '), panel.lines[k] + ' instead of ' + where);
+    });
+    // Each one opens where it is, the field outlined. Then it is corrected, and the others stay.
+    const steps = [
+      ['light.gone', 'Entity', 1, 'entity', 'light.lamp_2'],
+      ['lamp_99', 'Entity', 2, 'object_id', 'lamp_3'],
+      ['group lamps', 'Entity', 3, 'object_id', 'lamp_4'],
+      ['No object chosen', 'Entity', 4, 'object_id', 'lamp_5'],
+      ['No type chosen', 'Entity', 5, 'type3d', 'light'],
+      ['floor_gone', 'Room', 0, 'object_id', 'floor_living'],
+      ['weather.gone', undefined, undefined, 'weather', undefined],
+    ];
+    let left = panel.lines;
+    for (const [text, title, index, field, value] of steps) {
+      const opened = await openProblem(page, text);
+      assert.deepEqual([opened.title, opened.index], [title, index], text);
+      assert.ok(opened.fields.includes(field), text + ': ' + opened.fields);
+      if (title) assert.equal((await problems(page)).lines.length, 1, 'in the item, only its own');
+      else assert.ok(opened.expanded.includes('boxes'), 'the section opens');
+      await fill(page, field, value);
+      if (title) assert.equal(await problems(page), null, text + ': corrected in the item');
+      await back(page);
+      left = left.filter((line) => !line.includes(text));
+      assert.deepEqual((await problems(page))?.lines || [], left, text + ': the others stay');
+    }
+    assert.equal(await problems(page), null, 'no problems, no panel');
+    // What the user corrected, and nothing else, is in the configuration.
+    await until(page, () => window.__ed._pending === undefined, null, 'the changes go');
+    const held = await page.evaluate(() => JSON.parse(window.__ed._held));
+    const expected = JSON.parse(JSON.stringify(config));
+    ['weather', 'sun', 'shadow'].forEach((key) => delete expected[key]); // the defaults are left out, as always
+    expected.rooms[0].object_id = 'floor_living';
+    expected.entities = [1, 2, 3, 4, 5, 6].map((k) => ({
+      entity: `light.lamp_${k}`,
+      type3d: 'light',
+      object_id: `lamp_${k}`,
+    }));
+    assert.deepEqual(held, expected);
+    assert.deepEqual(await asked(page), []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'problems: none for a valid configuration, also with unavailable entities and before the model is there; the objects are checked once it is, and again for another model',
+  { timeout: TIMEOUT },
+  async () => {
+    const valid = house({
+      sun: 'yes',
+      sun_roof: ['floor_living', 'floor_bed'],
+      shadow: false,
+      click: true,
+      weather: 'weather.home',
+      walls: 'fade',
+      walls_objects: 'w*',
+      object_groups: [{ object_group: 'furniture', objects: ['sofa', 'bed'] }],
+      rooms: [{ name: 'Living', object_id: 'floor_living', temperature: 'sensor.t_living' }],
+      markers: [{ entity: 'sensor.t_living', object_id: 'table' }],
+      chips: 'light.lamp_1',
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_*' },
+        { entity: 'light.group', type3d: 'color', object_id: '<furniture>', my_note: 'kept' },
+      ],
+    });
+    const gone = (state) => ({ state, attributes: {} });
+    const set = states({
+      'light.lamp_1': gone('unavailable'),
+      'sensor.t_living': gone('unknown'),
+      'weather.home': gone('unavailable'),
+    });
+    const { page, errors } = await openEditor(valid, set);
+    assert.equal(await problems(page), null);
+    // The weather tried and turned off, an item opened: the configuration is the one written by hand.
+    await tryWeather(page, 'simulated_condition', 'rainy');
+    await press(page, 'Turn off');
+    await page.evaluate(() => window.__ed._edit('entities', 1));
+    assert.equal(await problems(page), null);
+    await back(page);
+    await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+    await page.waitForTimeout(1300);
+    assert.deepEqual(await sent(page), []);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(window.__ed._held)), valid);
+
+    // Before the model: the objects are not checked, and the panel says so only if there is a panel.
+    const open = async (config) => {
+      await page.evaluate(async (config) => {
+        window.__wrap ??= window.__card.parentNode;
+        window.__card.remove();
+        await window.__edit(config);
+      }, config);
+      return problems(page);
+    };
+    assert.equal(await open(valid), null, 'a valid one, without the model');
+    const wrong = { ...valid, weather: 'weather.gone', markers: [{ entity: 'sensor.t_living', object_id: 'chair' }] };
+    let panel = await open(wrong);
+    assert.deepEqual(panel.lines.length, 1, panel.lines.join(' | '));
+    assert.equal(panel.hint, 'The objects are checked once the model is loaded.');
+    const chair = { ...valid, markers: wrong.markers };
+    assert.equal(await open(chair), null, 'nothing is said to be right either: no panel');
+    await page.evaluate((config) => {
+      window.__wrap.append(window.__card);
+      window.__build(config);
+    }, chair);
+    await rebuilt(page);
+    await until(page, () => window.__ed._modelObjects.length, null, 'the names of the objects');
+    panel = await problems(page);
+    assert.deepEqual(panel.lines, ['Marker · sensor.t_living: chair is not in the model.']);
+    assert.deepEqual([panel.count, panel.hint], ['1 problem to fix', undefined]);
+    // Another model: its objects are not those of the one on show.
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, objfile: 'covers.obj' }));
+    assert.equal(await problems(page), null, 'the objects of the other model are not known yet');
+    await until(page, () => window.__sent.length === 1, null, 'the change goes');
+    await rebuilt(page);
+    await until(page, () => window.__ed._objectsKnown, null, 'the objects of the other model');
+    assert.equal((await problems(page)).lines.length, 1);
+    // An entity that comes back; Home Assistant while it starts.
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, markers: [], weather: 'weather.new' }));
+    assert.equal((await problems(page)).lines.length, 1);
+    await page.evaluate(() => {
+      const hass = window.__hass();
+      window.__ed.hass = { ...hass, config: { ...hass.config, state: 'STARTING' } };
+    });
+    assert.equal(await problems(page), null, 'the entities are still coming');
+    await page.evaluate(() => {
+      window.__ed.hass = window.__hass();
+    });
+    assert.equal((await problems(page)).lines.length, 1);
+    await page.evaluate(() => {
+      window.__setState('weather.new', 'sunny', {});
+      window.__ed.hass = window.__hass();
+    });
+    assert.equal(await problems(page), null, 'the entity is there again');
+    // A marker written as the id of its entity alone has the name of it.
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, markers: ['sensor.t_living'] }));
+    panel = await problems(page);
+    assert.equal(panel.lines.length, 1);
+    assert.ok(panel.lines[0].startsWith('Marker · sensor.t_living: '), panel.lines[0]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'problems: many of them on a phone stay in a short list that opens; not in Live; the lights over the GPU limit are one line; the field is found inside the forms of Home Assistant',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = house({
+      sun: 'no',
+      shadow: 'no',
+      entities: [
+        ...lamps(1),
+        ...Array.from({ length: 40 }, (_, k) => ({
+          entity: `light.a_very_long_name_that_does_not_fit_in_one_line_of_a_phone_${k}`,
+          type3d: 'light',
+          object_id: 'lamp_2',
+        })),
+      ],
+    });
+    const { page, errors } = await openEditor(config, states(), { width: 390, height: 760, narrow: true });
+    let panel = await problems(page);
+    assert.deepEqual([panel.count, panel.lines.length, panel.all], ['40 problems to fix', 4, 'Show all 40']);
+    const size = () =>
+      page.evaluate(() => {
+        const root = window.__ed.shadowRoot;
+        const rect = root.querySelector('.problems').getBoundingClientRect();
+        return {
+          height: rect.height,
+          wide: window.__ed.scrollWidth > document.documentElement.clientWidth || rect.right > 390,
+          buttons: Math.min(...[...root.querySelectorAll('.problems button')].map((b) => b.offsetHeight)),
+        };
+      });
+    const short = await size();
+    assert.equal(short.wide, false, 'nothing wider than the phone');
+    assert.ok(short.buttons >= 44, 'for a finger: ' + short.buttons);
+    await press(page, 'Show all 40');
+    panel = await problems(page);
+    assert.deepEqual([panel.lines.length, panel.all], [40, 'Show fewer']);
+    const long = await size();
+    assert.ok(long.height < 760 * 0.5 + 130, 'the list scrolls, the editor is still there: ' + long.height);
+    await press(page, 'Live');
+    assert.equal(await problems(page), null);
+    await press(page, 'Configure');
+
+    // A form as Home Assistant draws it: each field, and each grid, in a shadow root.
+    await page.evaluate(() => {
+      const draw = (root, schema) =>
+        schema.forEach((s) => {
+          const el = document.createElement(s.schema ? 'ha-form-grid' : 'ha-selector');
+          if (s.schema) Object.assign(el, { schema: s });
+          else Object.assign(el, { schema: s, name: s.name });
+          el.style.display = 'block';
+          el.style.height = s.schema ? 'auto' : '56px';
+          root.append(el);
+          if (s.schema) draw(el.attachShadow({ mode: 'open' }), s.schema);
+        });
+      customElements.define(
+        'ha-form',
+        class extends HTMLElement {
+          set schema(schema) {
+            this._schema = schema;
+            const root = this.shadowRoot || this.attachShadow({ mode: 'open' });
+            root.replaceChildren();
+            draw(root, schema);
+          }
+          get schema() {
+            return this._schema;
+          }
+        },
+      );
+    });
+    const outlined = () => {
+      const within = (root) =>
+        [...root.querySelectorAll('*')].flatMap((el) => [el, ...(el.shadowRoot ? within(el.shadowRoot) : [])]);
+      const el = within(window.__ed.shadowRoot).find((e) => e.getAnimations().length);
+      if (!el) return null;
+      const top = el.getBoundingClientRect().top;
+      return [el.localName, el.name, top >= 0 && top < window.innerHeight];
+    };
+    await page.evaluate(() =>
+      window.__ed._update({
+        ...window.__ed._config,
+        weather: 'weather.gone',
+        entities: [{ entity: 'binary_sensor.x', type3d: 'door', object_id: 'wardrobe', door: { pane: 'glass' } }],
+      }),
+    );
+    for (const [text, name] of [
+      ['glass', 'pane'],
+      ['weather.gone', 'weather'],
+    ]) {
+      await page.evaluate((text) => {
+        window.__ed._back();
+        return window.__ed.updateComplete.then(() =>
+          [...window.__ed.shadowRoot.querySelectorAll('.problem')].find((l) => l.textContent.includes(text)).click(),
+        );
+      }, text);
+      await until(page, outlined, null, 'outlined: ' + text);
+      await eventually(async () => (await page.evaluate(outlined))?.[2], name + ' comes into view', 2000);
+      assert.deepEqual(await page.evaluate(outlined), ['ha-selector', name, true]);
+    }
+
+    // The lights the GPU draws without shadow: one line, with the setting that says what to do.
+    await page.evaluate(() => {
+      window.__ed._back();
+      window.__ed._update({ ...window.__ed._config, weather: undefined, shadow: 'yes', entities: [] });
+      window.__ed._shadows = { budget: 3, lights: 5, dropped: [3, 4], extralightmode: false };
+    });
+    assert.deepEqual((await problems(page)).lines, [
+      'Light and shadows: 5 lights with shadows, at most 3 on this device: the light of the others goes through the walls.',
+    ]);
+    await page.evaluate(() => window.__ed._update({ ...window.__ed._config, max_shadows: 3 }));
+    assert.equal(await problems(page), null, 'a limit that was chosen is no problem');
+    // A camera without a place: its point, three numbers in a grid. The empty lines of a YAML stop nothing.
+    await page.evaluate(() =>
+      window.__ed._update({ ...window.__ed._config, shadow: 'no', maps: [null], cameras: [null, 'light.lamp_1'] }),
+    );
+    assert.equal((await problems(page)).lines.length, 1);
+    await page.evaluate(() => window.__ed.shadowRoot.querySelector('.problem').click());
+    await until(page, outlined, null, 'the point is outlined');
+    assert.deepEqual((await page.evaluate(outlined)).slice(0, 1), ['ha-form-grid']);
+    assert.equal(await page.evaluate(() => window.__ed._view.index), 1);
     assert.deepEqual(errors, []);
     await page.close();
   },
