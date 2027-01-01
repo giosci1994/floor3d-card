@@ -7151,6 +7151,76 @@ test(
   },
 );
 
+test(
+  'doors and covers: opened and closed again with nothing drawn in between (out of sight, or a tab in the background), they are closed when seen; the last state wins',
+  { timeout: TIMEOUT },
+  async () => {
+    const door = (entity, object_id, options) => ({
+      entity,
+      type3d: 'door',
+      object_id,
+      door: { side: 'left', ...options },
+    });
+    const ids = ['cover.swing', 'cover.slide', 'cover.shade'];
+    const objects = ['tv_body', 'wardrobe', 'table'];
+    const { page, errors } = await open(
+      house({
+        entities: [
+          door(ids[0], objects[0], { doortype: 'swing', direction: 'inner', degrees: 90 }),
+          door(ids[1], objects[1], { doortype: 'slide', percentage: 100 }),
+          { entity: ids[2], type3d: 'cover', object_id: objects[2], cover: { pane: objects[2], side: 'up' } },
+        ],
+      }),
+      states(Object.fromEntries(ids.map((id) => [id, { state: 'closed', attributes: {} }]))),
+    );
+    await still(page);
+    const boxes = async () => {
+      const found = [];
+      for (const name of objects) found.push((await worldBox(page, name)).flat());
+      return found;
+    };
+    const closed = await boxes();
+    const moved = async () => (await boxes()).map((box, k) => box.some((v, i) => Math.abs(v - closed[k][i]) > 1));
+    // The states one after the other, in one go: no frame between them.
+    const go = (...list) =>
+      page.evaluate(
+        ([ids, list]) => list.forEach((state) => ids.forEach((id) => window.__setState(id, state))),
+        [ids, list],
+      );
+    const sight = (seen) =>
+      page.evaluate((seen) => {
+        window.__card._isVisible = seen;
+        window.__card._startOrStopAnimationLoop();
+      }, seen);
+    const ALL = [true, true, true];
+    const NONE = [false, false, false];
+
+    for (const [list, open, message] of [
+      [['open', 'closed'], NONE, 'opened and closed'],
+      [['open'], ALL, 'opened'],
+      [['closed', 'open'], ALL, 'closed and opened'],
+      [['closed'], NONE, 'closed'],
+    ]) {
+      await sight(false);
+      await go(...list);
+      await sight(true);
+      await still(page);
+      assert.deepEqual(await moved(), open, 'out of sight: ' + message);
+    }
+    await go('open', 'closed');
+    await still(page);
+    assert.deepEqual(await moved(), NONE, 'in sight, before a frame');
+    // Closed while they are still opening: they come back.
+    await go('open');
+    await page.waitForTimeout(400);
+    await go('closed');
+    await still(page);
+    assert.deepEqual(await moved(), NONE, 'closed half way');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
 // --- The camera and the taps on a phone (2.17.0) ---------------------------------------------------
 
 // Where the camera is: how far from its target, its planes, and the depth of the nearest and the
