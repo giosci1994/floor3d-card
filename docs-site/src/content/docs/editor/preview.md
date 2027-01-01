@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-While the card is edited, Home Assistant shows it next to the editor: the preview. The editor and the preview work together.
+While the card is edited, Home Assistant shows it next to the editor: the preview. The editor and the preview work together: a tap on an object opens its entity, and lights, doors and shades can be tried there. See [Configure and Live](/floor3d-card/editor/configure/).
 
 ## Pick in the preview
 
@@ -16,7 +16,7 @@ The button next to an object field turns the preview into a picker: a tap on an 
 
 ## The names of the objects
 
-In the preview the mouse pointer shows the name of the object under it, in a small box; **Alt + click** (or the button of the box) copies it, to paste in an `object_id`. See [the name of an object under the mouse](/floor3d-card/model/objects/#the-name-of-an-object-under-the-mouse).
+In the preview, in Configure, the mouse pointer shows the name of the object under it, in a small box; **Alt + click** (or the button of the box) copies it, to paste in an `object_id`. See [the name of an object under the mouse](/floor3d-card/model/objects/#the-name-of-an-object-under-the-mouse).
 
 ## Fewer reloads
 

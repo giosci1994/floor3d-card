@@ -246,7 +246,12 @@
     "weather_clouds": "Clouds",
     "weather_clouds_opacity": "Opacity of the clouds",
     "weather_clouds_house": "Clouds over the house",
-    "weather_clouds_radius": "How far the clouds go"
+    "weather_clouds_radius": "How far the clouds go",
+    "simulated_on": "On",
+    "simulated_brightness": "Brightness",
+    "simulated_color": "Colour",
+    "simulated_open": "Open",
+    "simulated_position": "Position (0 % closed)"
   },
   "helpers": {
     "path": "For example /local/floor3d/",
@@ -594,7 +599,8 @@
     "camera_place": "Place on the map",
     "camera_popup_on": "Pops up when",
     "marker_place": "Place on the model",
-    "image_overrides": "Picture by the state of another entity"
+    "image_overrides": "Picture by the state of another entity",
+    "simulator": "Try it in the preview"
   },
   "ui": {
     "loading": "Loading…",
@@ -666,6 +672,16 @@
     "marker_not_placed": "Not placed",
     "tap_marker_point": "Tap the point of the model where the marker goes",
     "marker_or_object": "Or over an object: the marker stays over its top, also when it moves",
-    "add_override": "Add picture"
+    "add_override": "Add picture",
+    "configure_hint": "Tap an object in the preview to open its entity, or to make one for it.",
+    "title_new_entity": "New entity",
+    "draft_hint": "No entity uses {id} yet. Choose its entity and then its type: until the entity is chosen nothing is added, and Back leaves everything as it was.",
+    "shared_object": "{count} entities use {id}: tap it again in the preview to open the next one.",
+    "simulating": "Simulation on: nothing is sent to Home Assistant",
+    "stop_simulation": "Turn off",
+    "simulator_hint": "Only the preview changes: Home Assistant gets no command and nothing is saved.",
+    "mode_configure": "Configure",
+    "mode_live": "Live",
+    "live_hint": "The preview is the card as on your dashboard: taps and gestures do what you set up, for real. Go back to Configure to change it."
   }
 }

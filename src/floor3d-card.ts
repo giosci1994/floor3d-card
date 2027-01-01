@@ -7,7 +7,7 @@ import { createObjectGroupConfigArray, getLovelace } from './helpers';
 import { isObject, matchObjects, normalizeConfig, objectPattern, switchOn } from './config';
 import type { ActionConfig, Floor3dCardConfig, EntityConfig, EntityObjects } from './types';
 import { CARD_VERSION, EDITOR_EVENT, PREVIEW_EVENT } from './const';
-import { previewState } from './preview';
+import { PreviewMode, previewState } from './preview';
 import { cardStyles } from './styles';
 import { BoxesHost, CornerBoxes } from './corner-boxes';
 import { CameraOverlay, CamerasHost } from './camera-overlay';
@@ -73,6 +73,9 @@ function opaqueHit(hit: THREE.Intersection, glass = false): boolean {
 // no longer breaks the template or runs as code. The eval inside gives back the value of the last
 // statement, as in `if ($entity > 25) { "hot" } else { "cool" }`.
 const runTemplate = new Function('$entity', '$f3dState', '$f3dCode', 'return eval($f3dCode);');
+
+// The types the simulator of the editor tries (simulation.ts).
+const SIMULATED_TYPES = ['light', 'door', 'cover'];
 
 // The types with a tap of their own (_defaultaction): a tap on one of them is not for a lamp nearby.
 const TAPPED_TYPES = ['light', 'gesture', 'camera', 'climate', 'alarm'];
@@ -268,7 +271,9 @@ export class Floor3dCard extends LitElement {
   private _renderPending?: boolean;
   private _missingLogged?: { [entity: string]: boolean };
   private _overlay: HTMLDivElement;
-  private _hass?: HomeAssistant;
+  private _hass?: HomeAssistant; // what the card shows: with the simulated states in the preview of the editor
+  private _realHass?: HomeAssistant; // as Home Assistant gave it
+  private _simulationNotice?: HTMLElement;
   private _card_id: string;
   _helper: THREE.DirectionalLightHelper;
   private _modelready: boolean;
@@ -464,7 +469,7 @@ export class Floor3dCard extends LitElement {
     this._renderer = null;
 
     this._states = null;
-    this.hass = this._hass;
+    this.hass = this._realHass;
     this.display3dmodel();
   }
 
@@ -592,6 +597,7 @@ export class Floor3dCard extends LitElement {
 
   // Dashboard in edit mode: passed by Home Assistant (2024+), otherwise read from the page.
   private _isEditMode(): boolean {
+    if (this._editorMode === 'live') return false; // as on the dashboard: no prompt with the name of the object
     if (this.editMode !== undefined) {
       return this.editMode;
     }
@@ -688,6 +694,8 @@ export class Floor3dCard extends LitElement {
         }
       }
 
+      // A new preview while a simulation is on: it got its states before it was in the page.
+      if (previewState.simulation) this._simulate();
       if (this._content && !this._renderer) {
         if (this._isEditorPreview() && previewState.paused) this._showPausedPreview();
         else this.display3dmodel();
@@ -821,7 +829,7 @@ export class Floor3dCard extends LitElement {
     const tap = this._tap;
     if (!tap || e.pointerId != tap.id) return;
     this._cancelTap();
-    if (this._pickMode) {
+    if (this._tapsForEditor) {
       // Picking objects for the card editor: the object goes to the editor, no action runs.
       const hit = this._getintersect(tap.x, tap.y, true).find((i) => i.object.name);
       if (!tap.long && hit) this._toEditor({ picked: hit.object.name, ...this._pickedPoint(hit) });
@@ -966,7 +974,7 @@ export class Floor3dCard extends LitElement {
 
   private _onLongPress(): void {
     this._longpressTimeout = null;
-    if (!this._tap || this._pickMode) return;
+    if (!this._tap || this._picking) return;
     this._tap.long = true;
     const { x, y } = this._tap;
     this._longPressEvent(this._nearLight(this._getintersect(x, y), x, y));
@@ -1143,7 +1151,7 @@ export class Floor3dCard extends LitElement {
 
   // Double click (with click off) and keys: a key has no position, so it only logs the camera.
   private _performAction(e: any): void {
-    if (this._pickMode) return;
+    if (this._tapsForEditor) return;
     const intersects = e && e.clientX !== undefined ? this._getintersect(e.clientX, e.clientY) : [];
     // An object with its own taps (tap_action, double_tap_action) runs those, not the action of its type.
     const entity = this._entityAt(intersects);
@@ -1187,6 +1195,65 @@ export class Floor3dCard extends LitElement {
     return true;
   }
 
+  // The mode of the editor (preview.ts), for its preview only: undefined for any other card.
+  private get _editorMode(): PreviewMode | undefined {
+    return previewState.mode && this._isEditorPreview() ? previewState.mode : undefined;
+  }
+
+  // A tap on the model picks an object for the editor: a field of it waits for one (_pickMode), or the
+  // editor is in Configure, where a tap opens the entity of the object. Nothing is asked of Home
+  // Assistant then, neither by the model nor by the boxes and the icons.
+  private get _picking(): boolean {
+    return this._pickMode || this._editorMode === 'configure';
+  }
+
+  // Where a tap on the model goes: with selectionMode on, in Configure too, it lists the object as
+  // always (its button in the card turns it off).
+  private get _tapsForEditor(): boolean {
+    return this._pickMode || (this._picking && !this._selectionModeEnabled);
+  }
+
+  private _applyPicking(): void {
+    const picking = this._picking;
+    if (!picking) this._names.hide();
+    if (picking) this._clearPendingTap(); // a tap waiting for a second one runs nothing any more
+    if (this._renderer)
+      this._renderer.domElement.style.cursor = this._pickMode ? 'crosshair' : picking ? 'pointer' : '';
+    // The icons of the cameras and the markers let the taps through to the model.
+    this._cameras.setPicking(picking);
+    this._markers.setPicking(picking);
+  }
+
+  // The simulation of the editor started, changed or ended (previewState.simulation): the states are
+  // read again as when Home Assistant sends new ones, so that what moves moves, and at the end they
+  // are the real ones of that moment.
+  private _simulate(): void {
+    this._simulationNotice?.remove();
+    this._simulationNotice = undefined;
+    if (previewState.simulation && this._card && this._isEditorPreview()) {
+      this._simulationNotice = previewState.simulation.notice();
+      this._card.appendChild(this._simulationNotice);
+    }
+    if (!this._realHass || !this._states) return;
+    if (!this._modelready) {
+      this._states = null; // still loading: the model starts from these states
+    } else {
+      if (!this._isVisible) this._openings.settle();
+      // A light whose real state says no brightness or colour would keep the simulated ones, and the label
+      // of a room an attribute, which it reads only when the state changes.
+      this._hass = this._withSimulation(this._realHass);
+      this._lamps.prepare();
+      this._config.entities.forEach((entity, i) => {
+        if (entity.type3d == 'light' || entity.type3d == 'room') this._states[i] = undefined;
+      });
+    }
+    this.hass = this._realHass;
+  }
+
+  private _withSimulation(hass: HomeAssistant): HomeAssistant {
+    return previewState.simulation && this._isEditorPreview() ? previewState.simulation.hass(hass) : hass;
+  }
+
   private _onEditor(detail: any): void {
     if (!detail || !this._isEditorPreview()) return;
     if (detail.request === 'objects' && this._modelready) {
@@ -1200,11 +1267,10 @@ export class Floor3dCard extends LitElement {
     }
     if ('pick' in detail) {
       this._pickMode = !!detail.pick;
-      if (this._renderer) this._renderer.domElement.style.cursor = this._pickMode ? 'crosshair' : '';
-      // The icons of the cameras let the taps through to the model.
-      this._cameras.setPicking(this._pickMode);
-      this._markers.setPicking(this._pickMode);
+      this._applyPicking();
     }
+    if ('mode' in detail) this._applyPicking();
+    if ('simulation' in detail) this._simulate();
     if ('highlight' in detail) this._setHighlight(detail.highlight || []);
     if (detail.request === 'snapshot') {
       // The preview is being paused: its picture stays on show in the cards created meanwhile.
@@ -1463,6 +1529,10 @@ export class Floor3dCard extends LitElement {
   private _statewithtemplate(entity: EntityConfig): string {
     if (this._hass.states[entity.entity]) {
       let state = this._hass.states[entity.entity].state;
+      // Simulated in the editor: on or open is what the lamp or the door shows, whatever the template
+      // makes of the real states.
+      if ((this._hass.states[entity.entity] as any).f3dSimulated && SIMULATED_TYPES.includes(entity.type3d))
+        return state;
 
       if (entity.entity_template) {
         const trimmed = entity.entity_template.trim();
@@ -1491,7 +1561,8 @@ export class Floor3dCard extends LitElement {
   public set hass(hass: HomeAssistant) {
     try {
       //called by Home Assistant Lovelace when a change of state is detected in entities
-      this._hass = hass;
+      this._realHass = hass;
+      hass = this._hass = this._withSimulation(hass);
       if (this._config.entities) {
         if (!this._states) {
           // The first states, or the states after a reload: the modules of the entity types read
@@ -3075,6 +3146,9 @@ export class Floor3dCard extends LitElement {
       get shownStatus() {
         return card._shownStatus;
       },
+      get picking() {
+        return card._picking;
+      },
       t: (key, vars) => card._t(key, vars),
       language: () => card._language(),
       num: (value, fallback) => card._num(value, fallback),
@@ -3411,7 +3485,7 @@ export class Floor3dCard extends LitElement {
         return card._bboxmodel;
       },
       get picking() {
-        return !!card._pickMode;
+        return card._picking;
       },
       t: (key, vars) => card._t(key, vars),
       language: () => card._language(),
@@ -3433,7 +3507,7 @@ export class Floor3dCard extends LitElement {
         return card._config;
       },
       get editorPreview() {
-        return card._isEditorPreview();
+        return card._isEditorPreview() && previewState.mode !== 'live';
       },
       t: (key) => card._t(key),
       nameAt: (x, y) => card._getintersect(x, y)[0]?.object.name || undefined,
