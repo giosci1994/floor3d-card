@@ -94,6 +94,16 @@ test('card: the boxes have their texts in every language: the kinds of the statu
   }
 });
 
+test('card: the performance panel has its texts in every language', () => {
+  const src = fs.readFileSync(new URL('../src/performance-panel.ts', import.meta.url), 'utf8');
+  const keys = [...src.matchAll(/\b(?:t|row)\('([a-z]+)'/g)].map((m) => 'common.perf_' + m[1]);
+  assert.ok(keys.length >= 10);
+  for (const lang of ['en', 'it', 'de', 'nb']) {
+    const texts = flat(read('../src/localize/languages/' + lang + '.json'));
+    for (const key of keys) assert.ok(key in texts, lang + ': ' + key);
+  }
+});
+
 test('editor: every text the editor asks for is in English', () => {
   const en = flat(read('../src/localize/editor/en.json'));
   const src = fs.readFileSync(new URL('../src/editor.ts', import.meta.url), 'utf8');

@@ -188,6 +188,8 @@ export const SECTIONS: Section[] = [
           : []),
         bool('sun'),
       ],
+      // What costs the GPU more, and adaptive_quality gives up first.
+      [row(bool('reflections'), bool('indirect_light'))],
       ...(config.sun === 'yes' || config.sun === true
         ? [[row(entity('sun_entity', 'sun'), text('sun_power')), bool('sun_shadow')], 'sun_roof']
         : []),
@@ -333,6 +335,8 @@ export const SECTIONS: Section[] = [
         row(choice('quality', ['high', 'low', 'auto']), num('max_shadows', { min: 0, step: 1 })),
         row(num('max_pixel_ratio', { min: 0.5, max: 4 }), bool('log_depth')),
         row(num('max_fps', { min: 1, max: 240, step: 1 }), bool('reversed_depth')),
+        row(bool('adaptive_quality'), bool('hide_small_objects')),
+        bool('show_performance'),
         text('draco_decoder_path'),
       ],
     ],

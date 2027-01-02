@@ -222,6 +222,7 @@ export class Screens {
         material = new THREE.MeshBasicMaterial({ side: material.side });
       } else {
         material = material.clone();
+        delete material.userData.f3dShine; // no reflections either (light-extras.ts)
         Object.keys(material).forEach((key) => {
           if (key !== 'map' && material[key] && material[key].isTexture) material[key] = null;
         });

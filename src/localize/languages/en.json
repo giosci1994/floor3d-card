@@ -78,6 +78,22 @@
     "box_collapse": "Collapse",
     "camera_icons": "Camera icons",
     "weather_effects": "Weather effects",
-    "room_effects": "Room animations"
+    "room_effects": "Room animations",
+    "perf_fps": "Frames per second",
+    "perf_still": "still",
+    "perf_draw": "Time to draw",
+    "perf_triangles": "Triangles",
+    "perf_calls": "Draw calls",
+    "perf_textures": "Textures",
+    "perf_geometries": "Geometries",
+    "perf_resolution": "Resolution",
+    "perf_shadows": "Shadows",
+    "perf_lamp": "1 lamp",
+    "perf_lamps": "{count} lamps",
+    "perf_sun": "sun",
+    "perf_memory": "Memory (JS)",
+    "perf_quality": "Quality",
+    "perf_full": "full",
+    "perf_reduced": "reduced, {step} of {last}"
   }
 }

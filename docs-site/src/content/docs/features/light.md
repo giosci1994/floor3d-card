@@ -25,6 +25,8 @@ The card computes light as three.js does today: colours in sRGB, light in linear
 | `sky_power` | `0` (none) | The light of the sky, from every direction and without shadows. A number or a numeric sensor. |
 | `sky_color` | `#e6eeff` | The colour of the sky light from above. |
 | `ground_color` | `#706458` | The colour of the sky light from below. |
+| `reflections` | `no` | `yes`: the shiny materials mirror a clear room, see [below](#reflections-and-indirect-light). |
+| `indirect_light` | `no` | `yes`: the light of the sun and of the lamps also reaches the corners. |
 | `shadow` | `no` | `yes`: the lamps and the sun can cast shadows. |
 | `max_pixel_ratio` | `2` | The highest resolution, in pixels per CSS pixel (phones reach 3 or more); `1` with [`quality: low`](/floor3d-card/features/wall-tablets/#quality). |
 
@@ -69,6 +71,20 @@ sky_power: sensor.floor3d_sky_power
 ```
 
 With only the cloud cover of a weather entity, `{{ 1 - state_attr('weather.home', 'cloud_coverage') | float(0) / 100 }}` for the sun and a fixed `sky_power` (0.3, for example) already give a cloudy day its soft light.
+
+## Reflections and indirect light
+
+Two options make the light of the house fuller, for a device that can afford it:
+
+- `reflections: yes`: the materials that shine in the model mirror a small drawing of a clear room with four windows, which moves as the view turns. In an OBJ model they are those with a shininess in Sweet Home 3D, and the glass; in a GLB model what is smooth or metal, and metal is no longer black where no lamp shines on it. It is not the house itself that is mirrored, nor the lamps. With `sun: yes` the reflections fade at night.
+- `indirect_light: yes`: the light of the sun and of the lamps that are on, as if it bounced off the walls and the floors, so that the corners out of their reach are not black. It is a single light, the same in the whole house and without shadows: with many lamps on in one room, the others get a little of it too. With everything off and no sun there is none. It adds to `sky_power`, which is the light of the sky and depends on no lamp.
+
+```yaml
+reflections: yes
+indirect_light: yes
+```
+
+Neither adds objects to draw, but each point of the picture takes the graphics chip a little longer: in a test without a real graphics chip 9% for the two together with an OBJ model, and 19% with a GLB model. A shiny material also takes one more of the textures the shadows leave it, so a house at the limit can lose the shadow of one lamp (the editor shows how many it draws). [`adaptive_quality`](/floor3d-card/features/wall-tablets/#adaptive-quality) gives up both first when the frames are slow.
 
 ## Shadows
 

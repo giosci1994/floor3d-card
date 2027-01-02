@@ -294,6 +294,7 @@ export class Texts {
             transparent: true,
           });
 
+          newRoomMaterial.userData.f3dMatt = true; // see-through, but not glass (reflections)
           newRoomMaterial.depthWrite = false;
           newRoomMaterial.color.set(new THREE.Color(color));
           newRoomMaterial.emissive.set(new THREE.Color(color));

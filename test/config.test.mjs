@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { cleanConfig, matchObjects, normalizeConfig, objectPattern, valueDefaults } from '../src/config.ts';
+import { cleanConfig, matchObjects, namesIn, normalizeConfig, objectPattern, valueDefaults } from '../src/config.ts';
 
 const example = JSON.parse(fs.readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
 
@@ -540,6 +540,25 @@ test('wall tablet: kiosk, its seconds and the quality written as the card reads 
   assert.equal(off.kiosk_idle, 0, 'never back: kept');
 });
 
+test('performance: the new switches are written as the card reads them, and an old configuration gets none', () => {
+  const c = cleanConfig({ entities: [], adaptive_quality: true, show_performance: true });
+  assert.equal(c.adaptive_quality, 'yes');
+  assert.equal(c.show_performance, 'yes');
+  assert.deepEqual(
+    cleanConfig({
+      entities: [],
+      adaptive_quality: 'no',
+      reflections: 'no',
+      indirect_light: 'no',
+      hide_small_objects: 'no',
+      show_performance: false,
+    }),
+    { entities: [] },
+  );
+  const old = { type: 'custom:floor3d-card', quality: 'low', max_shadows: 3, max_pixel_ratio: 1.5, entities: [] };
+  assert.deepEqual(cleanConfig(old), old);
+});
+
 test('camera: its distances written as numbers, camera_pan: screen left out, ground kept', () => {
   const c = cleanConfig({ camera_min_distance: '80', camera_max_distance: '9000', camera_pan: 'screen', entities: [] });
   assert.equal(c.camera_min_distance, 80);
@@ -561,4 +580,21 @@ test('weather_clouds: puffs and the defaults of the layer left out, its numbers 
   assert.ok(!('weather_clouds_opacity' in c), 'the default');
   assert.equal(c.weather_clouds_house, 0.5);
   assert.ok(!('weather_clouds' in cleanConfig({ weather_clouds: 'puffs', entities: [] })));
+});
+
+test('namesIn: every name the configuration may give to an object, at any depth, and the walls of walls', () => {
+  const config = {
+    entities: [{ entity: 'light.a', object_id: '<set>', light: { light_object: 'bulb' } }],
+    object_groups: [{ object_group: 'set', objects: [{ object_id: 'cup_*' }, 'plate'] }],
+    rooms: [{ object_id: 12 }],
+    shadow: true,
+    sky_color: null,
+  };
+  const names = namesIn(config);
+  for (const name of ['<set>', 'bulb', 'cup_*', 'plate', '12']) assert.ok(names.includes(name), name);
+  assert.ok(!names.includes('wall_*'));
+  assert.ok(namesIn({ walls: 'fade' }).includes('wall_*'));
+  assert.deepEqual(namesIn({ walls: 'low', walls_objects: 'muro*' }), ['low', 'muro*']);
+  assert.ok(!namesIn({ walls: 'none' }).includes('wall_*'));
+  assert.deepEqual(namesIn(undefined), []);
 });
