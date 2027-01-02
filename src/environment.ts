@@ -46,6 +46,7 @@ export class Environment {
   private _sun?: THREE.DirectionalLight;
   private _sunTarget?: THREE.Object3D;
   private _sunRoof: THREE.Mesh[] = []; // invisible roof: shadow for the sun only
+  private _roofMap?: unknown; // the shadow maps of the renderer that are drawn with the roof
   private _sunKey?: string;
   private _skyKey?: string; // the gradient behind the canvas (backgroundColor: sky)
   private _ground?: THREE.Mesh; // ground: the surface under the house
@@ -56,6 +57,12 @@ export class Environment {
   // The sun, first in the shadow budget of the card.
   public get sun(): THREE.DirectionalLight | undefined {
     return this._sun;
+  }
+
+  // Share of daylight, for the light that follows it (light-extras.ts): 1 without the sun.
+  public get day(): number {
+    const elevation = this.host.config.sun == 'yes' ? this._sunAngles()[1] : NaN;
+    return isNaN(elevation) ? 1 : daylight(elevation);
   }
 
   // Once the model is centred: the torch, the sky light, the ground, then the sun (whose shadow
@@ -306,10 +313,15 @@ export class Environment {
       this.host.scene.add(roof);
       this._sunRoof.push(roof);
     });
-    if (this._sunRoof.length == 0) return;
+    this.keepSunRoof();
+  }
 
-    // Shadow maps are drawn in one call for all the lights: the sun gets its own, with the roof.
+  // Shadow maps are drawn in one call for all the lights: the sun gets its own, with the roof. A context
+  // given back by the browser comes with new shadow maps: without this the sun came in from above.
+  public keepSunRoof(): void {
     const shadowMap = this.host.renderer.shadowMap;
+    if (this._sunRoof.length == 0 || this._roofMap === shadowMap) return;
+    this._roofMap = shadowMap;
     const renderShadows = shadowMap.render.bind(shadowMap);
     shadowMap.render = (lights, scene, camera) => {
       if (!lights.includes(this._sun)) return renderShadows(lights, scene, camera);

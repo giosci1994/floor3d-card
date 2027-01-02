@@ -78,6 +78,22 @@
     "box_collapse": "Riduci",
     "camera_icons": "Icone delle telecamere",
     "weather_effects": "Effetti meteo",
-    "room_effects": "Animazioni delle stanze"
+    "room_effects": "Animazioni delle stanze",
+    "perf_fps": "Fotogrammi al secondo",
+    "perf_still": "ferma",
+    "perf_draw": "Tempo di disegno",
+    "perf_triangles": "Triangoli",
+    "perf_calls": "Chiamate di disegno",
+    "perf_textures": "Texture",
+    "perf_geometries": "Geometrie",
+    "perf_resolution": "Risoluzione",
+    "perf_shadows": "Ombre",
+    "perf_lamp": "1 lampada",
+    "perf_lamps": "{count} lampade",
+    "perf_sun": "sole",
+    "perf_memory": "Memoria (JS)",
+    "perf_quality": "Qualità",
+    "perf_full": "piena",
+    "perf_reduced": "ridotta, {step} di {last}"
   }
 }

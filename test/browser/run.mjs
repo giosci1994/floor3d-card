@@ -4326,6 +4326,43 @@ test(
 );
 
 test(
+  'a WebGL context given back keeps the roof of the sun (sun_roof): no sun from above',
+  { timeout: TIMEOUT },
+  async () => {
+    for (const hide_small_objects of ['no', 'yes']) {
+      const { page, errors } = await open(house({ entities: lamps(1), show_performance: 'yes', hide_small_objects }));
+      const before = await brightness(page);
+      await page.waitForFunction(() => window.__card.shadowRoot.querySelector('.f3d-performance [data-key=shadows]'));
+      const shadows = () =>
+        page.evaluate(() => window.__card.shadowRoot.querySelector('.f3d-performance [data-key=shadows]').textContent);
+      assert.equal(await shadows(), '1 lamp + sun');
+      for (let k = 0; k < 2; k++) {
+        await page.evaluate(async () => {
+          const canvas = window.__card._renderer.domElement;
+          const back = new Promise((r) => canvas.addEventListener('webglcontextrestored', r, { once: true }));
+          const lose = window.__card._renderer.getContext().getExtension('WEBGL_lose_context');
+          lose.loseContext();
+          await new Promise((r) => setTimeout(r, 100));
+          lose.restoreContext();
+          await back;
+        });
+        const after = await brightness(page);
+        assert.ok(Math.abs(after - before) < 0.005, `the same light: ${before}, then ${after}`);
+      }
+      // The roof is what keeps the sun out here: without it the house is brighter.
+      await page.evaluate(() => {
+        const card = window.__card;
+        card._env._sunRoof.forEach((roof) => roof.geometry.scale(0.001, 1, 0.001));
+        card._invalidateShadows();
+      });
+      assert.ok((await brightness(page)) > before + 0.01, 'without the roof');
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  },
+);
+
+test(
   'max_fps: the loop draws at most that many frames per second and what moves keeps its speed; quality: low is 30',
   { timeout: TIMEOUT },
   async () => {
@@ -9340,3 +9377,1018 @@ test(
     await page.close();
   },
 );
+
+// --- Performance --------------------------------------------------------------------------------
+
+// A fan that turns as long as its entity is on: the animation loop runs for it.
+const fan = {
+  entity: 'light.lamp_1',
+  type3d: 'rotate',
+  object_id: 'table',
+  rotate: { axis: 'y', round_per_second: 0.25, ramp: 0 },
+};
+
+// A small card: what is checked is not the picture, and every pixel is drawn by the processor.
+const smallCard = (page) =>
+  page.addInitScript(() =>
+    document.addEventListener('DOMContentLoaded', () =>
+      document.head.insertAdjacentHTML('beforeend', '<style>#wrap { width: 320px; height: 240px; }</style>'),
+    ),
+  );
+
+// What the performance panel shows, by its keys; null without the panel.
+const performancePanel = (page) =>
+  page.evaluate(() => {
+    const el = window.__card.shadowRoot.querySelector('.f3d-performance');
+    return el && Object.fromEntries([...el.querySelectorAll('.value')].map((v) => [v.dataset.key, v.textContent]));
+  });
+
+// The frames of the loop are given by the test from now on, each at its time: loopFrames draws count
+// frames, ms apart, whatever the speed of the computer.
+const fakeFrames = (page) =>
+  page.evaluate(() => {
+    const card = window.__card;
+    card._renderer.setAnimationLoop(null);
+    card._renderer.setAnimationLoop = () => undefined;
+    window.__time = performance.now();
+  });
+const loopFrames = (page, ms, count) =>
+  page.evaluate(
+    ([ms, count]) => {
+      for (let i = 0; i < count; i++) window.__card._animationLoop((window.__time += ms));
+    },
+    [ms, count],
+  );
+
+test(
+  'without show_performance: no panel, nothing is measured and a still card draws no frame',
+  { timeout: TIMEOUT },
+  async () => {
+    for (const extra of [{}, { show_performance: 'no' }]) {
+      const { page, errors } = await open(house({ entities: lamps(3), ...extra }));
+      const before = await frames(page);
+      await page.waitForTimeout(700);
+      const seen = await page.evaluate(() => {
+        const card = window.__card;
+        return { meter: !!card._meter, panel: !!card._panel, animating: !!card._to_animate };
+      });
+      assert.deepEqual(seen, { meter: false, panel: false, animating: false });
+      assert.equal(await performancePanel(page), null);
+      assert.equal(await frames(page), before, 'no frame is drawn');
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  },
+);
+
+test(
+  'show_performance: the numbers of renderer.info, the frames per second while something moves, still otherwise, and no frame of its own',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      house({ show_performance: 'yes', language: 'en', entities: [fan, ...lamps(3).slice(1)] }),
+      states({ 'light.lamp_1': { state: 'off', attributes: {} } }),
+      smallCard,
+    );
+    const number = (text) => Number(text.replace(/,/g, ''));
+    const info = () =>
+      page.evaluate(() => {
+        const card = window.__card;
+        const { render, memory } = card._renderer.info;
+        const canvas = card._renderer.domElement;
+        return {
+          frame: render.frame,
+          triangles: render.triangles,
+          calls: render.calls,
+          textures: memory.textures,
+          geometries: memory.geometries,
+          resolution: `${canvas.width} × ${canvas.height} (1.00×)`,
+          lamps: card._shadowLights.filter((l) => l.castShadow).length - 1,
+          animating: !!card._to_animate,
+        };
+      });
+    const same = async (message) => {
+      const [shown, real] = [await performancePanel(page), await info()];
+      for (const key of ['triangles', 'calls', 'textures', 'geometries'])
+        assert.equal(number(shown[key]), real[key], message + ': ' + key);
+      assert.equal(shown.resolution, real.resolution);
+      assert.equal(shown.shadows, (real.lamps === 1 ? '1 lamp' : real.lamps + ' lamps') + ' + sun');
+      assert.match(shown.draw, /^[\d,]+\.\d ms$/);
+      // Only what the browser tells.
+      const heap = await page.evaluate(() => performance.memory?.usedJSHeapSize > 0);
+      assert.equal('memory' in shown, heap);
+      return real;
+    };
+    await eventually(() => performancePanel(page), 'the panel shows');
+    await page.waitForTimeout(600);
+    const still1 = await same('still');
+    assert.ok(still1.calls > 0 && still1.triangles > 0);
+    assert.equal((await performancePanel(page)).fps, 'still', 'no number for a card that is still');
+    await page.waitForTimeout(1200);
+    const still2 = await info();
+    assert.equal(still2.frame, still1.frame, 'the panel draws no frame');
+    assert.equal(still2.animating, false, 'nor does it keep the loop running');
+
+    // A tap goes through it to the model.
+    assert.equal(
+      await page.evaluate(
+        () => getComputedStyle(window.__card.shadowRoot.querySelector('.f3d-performance')).pointerEvents,
+      ),
+      'none',
+    );
+
+    // A frame for a change of state: new numbers, still no movement. The lamp is off: fewer shadow maps.
+    await page.evaluate(() => window.__setState('light.lamp_2', 'off', {}));
+    await page.waitForTimeout(700);
+    await same('after a change of state');
+    assert.equal((await performancePanel(page)).fps, 'still');
+
+    // The fan turns: the frames per second of the loop, from the times of its frames.
+    await fakeFrames(page);
+    await page.evaluate(() => window.__setState('light.lamp_1', 'on', {}));
+    await loopFrames(page, 50, 24);
+    await eventually(async () => (await performancePanel(page)).fps === '20', '20 frames a second');
+    await loopFrames(page, 25, 46);
+    await eventually(async () => (await performancePanel(page)).fps === '40', '40 frames a second');
+    await same('while it moves');
+    // It stops: still again, without a frame.
+    await page.evaluate(() => window.__setState('light.lamp_1', 'off', {}));
+    const stopped = await frames(page);
+    await eventually(async () => (await performancePanel(page)).fps === 'still', 'still again');
+    assert.equal(await frames(page), stopped);
+
+    // Set up again: one panel, and its timer doesn't outlive the card.
+    await page.evaluate(() => window.__card.rerender());
+    await until(page, () => window.__card._modelready, null, 'the model is back');
+    await page.waitForTimeout(600);
+    assert.equal(await page.evaluate(() => window.__card.shadowRoot.querySelectorAll('.f3d-performance').length), 1);
+    await same('set up again');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'show_performance: the view turned by hand has its frames per second, and no frame more than the turns',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(house({ show_performance: 'yes', language: 'en', shadow: 'no', sun: 'no' }));
+    await page.waitForTimeout(400);
+    const before = await frames(page);
+    const box = await page.evaluate(() => {
+      const r = window.__card._renderer.domElement.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    await page.mouse.move(...box);
+    await page.mouse.down();
+    let moving;
+    for (let i = 1; i < 120 && !moving; i++) {
+      await page.mouse.move(box[0] + i * 2, box[1]);
+      const { fps } = (await performancePanel(page)) || {};
+      if (/^\d+$/.test(fps || '')) moving = Number(fps);
+    }
+    await page.mouse.up();
+    assert.ok(moving > 0, 'frames per second while the view turns');
+    await page.waitForTimeout(300);
+    const after = await frames(page);
+    assert.ok(after > before);
+    await eventually(async () => (await performancePanel(page)).fps === 'still', 'still at the end');
+    assert.equal(await frames(page), after, 'no frame after the last turn');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+// A screen of pixel ratio 2.
+const sharpScreen = async (page) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 900,
+    height: 700,
+    deviceScaleFactor: 2,
+    mobile: false,
+  });
+};
+
+const smallScreen = async (page) => {
+  await sharpScreen(page);
+  await smallCard(page);
+};
+
+// What adaptive_quality changes, and what it must not.
+const QUALITY = () => {
+  const card = window.__card;
+  const canvas = card._renderer.domElement;
+  const casting = card._shadowLights.filter((l) => l.castShadow);
+  const { position } = card._camera;
+  return {
+    step: card._pace ? card._pace.step : null,
+    ratio: card._renderer.getPixelRatio(),
+    width: canvas.width,
+    shown: canvas.clientWidth,
+    lamps: casting.filter((l) => l !== card._env.sun).map((l) => l.name.replace('_light', '')),
+    sun: casting.includes(card._env.sun),
+    camera: [position.x, position.y, position.z, ...card._controls.target.toArray()].map(Math.round).join(),
+  };
+};
+const quality = (page) => page.evaluate(QUALITY);
+
+// seconds of frames of the loop that took ms each, by the clock of the test (fakeFrames): what the card
+// draws after each change of step, with the brightness of the canvas as the loop left it, before the page
+// shows it (a canvas that changes size is emptied). Only those frames are drawn for real.
+const paceFrames = (page, ms, seconds) =>
+  page.evaluate(
+    ([ms, seconds, quality]) => {
+      const card = window.__card;
+      const look = eval('(' + quality + ')');
+      const light = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        const g = canvas.getContext('2d');
+        g.drawImage(card._renderer.domElement, 0, 0, 32, 32);
+        return g.getImageData(0, 0, 32, 32).data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0);
+      };
+      const changes = [];
+      if (!card.__draw) {
+        card.__draw = card._renderer.render.bind(card._renderer);
+        card._renderer.render = (...args) => window.__drawing && card.__draw(...args);
+      }
+      for (let t = 0; t < seconds * 1000; t += ms) {
+        const before = card._pace?.step;
+        // Drawn when the step changes: the resolution and the shadows are set before the frame.
+        Object.defineProperty(window, '__drawing', { configurable: true, get: () => card._pace?.step !== before });
+        card._animationLoop((window.__time += ms));
+        if (card._pace?.step !== before) changes.push({ ...look(), light: light() });
+      }
+      Object.defineProperty(window, '__drawing', { configurable: true, value: true });
+      return changes;
+    },
+    [ms, seconds, QUALITY.toString()],
+  );
+
+test(
+  'adaptive_quality: slow frames lower the resolution, then the lamps with a shadow, fast ones bring them back; the limits of the configuration hold',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      house({
+        adaptive_quality: 'yes',
+        show_performance: 'yes',
+        language: 'en',
+        max_pixel_ratio: 1.6,
+        max_shadows: 4,
+        entities: [fan, ...lamps(8).slice(1)],
+      }),
+      // The first two lamps of the configuration are off.
+      states({ 'light.lamp_2': { state: 'off', attributes: {} }, 'light.lamp_3': { state: 'off', attributes: {} } }),
+      smallScreen,
+    );
+    await fakeFrames(page);
+    const top = await quality(page);
+    assert.deepEqual(
+      [top.step, top.ratio, top.lamps, top.sun],
+      [0, 1.6, ['lamp_2', 'lamp_3', 'lamp_4', 'lamp_5'], true],
+      'the configuration',
+    );
+
+    // Frames in between: nothing changes. Slow: a step at a time, and it stops at the last one.
+    assert.deepEqual(await paceFrames(page, 33, 60), []);
+    const down = await paceFrames(page, 70, 40);
+    assert.deepEqual(
+      down.map((s) => [s.step, Math.round(s.ratio * 100) / 100, s.lamps, s.sun]),
+      [
+        [1, 1.2, top.lamps, true],
+        [2, 0.8, top.lamps, true],
+        [3, 0.8, ['lamp_4', 'lamp_5'], true], // those that are on
+        [4, 0.8, ['lamp_4'], true],
+      ],
+    );
+    assert.equal(down[1].width, Math.floor(top.shown * 0.8), 'fewer pixels');
+    await eventually(async () => (await performancePanel(page)).quality === 'reduced, 4 of 4', 'the panel says so');
+
+    // A lamp switched on while only one casts a shadow, and the one that does switched off.
+    await page.evaluate(() => window.__setState('light.lamp_4', 'off', {}));
+    assert.deepEqual((await quality(page)).lamps, ['lamp_5'], 'the shadow goes to a lamp that is on');
+    await page.evaluate(() => window.__setState('light.lamp_4', 'on', { brightness: 60 }));
+    assert.deepEqual((await quality(page)).lamps, ['lamp_4']);
+
+    const up = await paceFrames(page, 16.7, 100);
+    assert.deepEqual(
+      up.map((s) => s.step),
+      [3, 2, 1, 0],
+    );
+    for (const s of [...down, ...up]) {
+      assert.ok(s.light > 0, 'the canvas is drawn in the frame of the change: step ' + s.step);
+      assert.equal(s.camera, top.camera, 'the camera stays');
+      assert.equal(s.shown, top.shown, 'as large on the page');
+      assert.ok(s.ratio <= 1.6 && s.lamps.length <= 4, 'never over the configuration');
+    }
+    assert.deepEqual(await quality(page), top, 'as at the start');
+    assert.deepEqual(await paceFrames(page, 8, 200), [], 'and no higher');
+    await eventually(async () => (await performancePanel(page)).quality === 'full', 'the panel says so');
+
+    // A pause is not slow: the page in the background, and the card out of sight.
+    for (let i = 0; i < 6; i++) {
+      assert.deepEqual(await paceFrames(page, 70, 3), []);
+      await page.evaluate((i) => {
+        const card = window.__card;
+        window.__time += 60000;
+        if (i % 2) return;
+        card._isVisible = false;
+        card._startOrStopAnimationLoop();
+        window.__time += 900;
+        card._isVisible = true;
+        card._startOrStopAnimationLoop();
+      }, i);
+    }
+    assert.equal((await quality(page)).step, 0);
+
+    // Set up again (a lost context, the reload of the editor): from the configuration.
+    await paceFrames(page, 70, 40);
+    assert.equal((await quality(page)).step, 4);
+    await page.evaluate(() => window.__card.rerender());
+    await until(page, () => window.__card._modelready, null, 'the model is back');
+    const again = await quality(page);
+    assert.deepEqual([again.step, again.ratio, again.lamps], [0, 1.6, top.lamps]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'adaptive_quality: a low max_fps is not slow, quality: low is the limit with it and stays as it is without it',
+  { timeout: TIMEOUT },
+  async () => {
+    const run = async (extra, ms, seconds = 40) => {
+      const { page, errors } = await open(
+        house({ entities: [fan, ...lamps(8).slice(1)], ...extra }),
+        states(),
+        smallScreen,
+      );
+      await fakeFrames(page);
+      const start = await quality(page);
+      const changes = await paceFrames(page, ms, seconds);
+      assert.deepEqual(errors, []);
+      await page.close();
+      return { start, changes };
+    };
+    const on = { adaptive_quality: 'yes' };
+    assert.deepEqual((await run({ ...on, max_fps: 10 }, 100)).changes, [], 'max_fps: 10 draws 10 frames a second');
+    assert.equal((await run({ ...on, max_fps: 10 }, 200)).changes.length, 4, 'and 5 are too few for it');
+
+    const low = await run({ ...on, quality: 'low' }, 33.4);
+    assert.deepEqual([low.start.ratio, low.start.lamps.length], [1, 4]);
+    assert.deepEqual(low.changes, [], '30 frames a second, as quality: low asks');
+    const slow = (await run({ ...on, quality: 'low' }, 70)).changes;
+    assert.ok(slow.length > 0 && slow.every((s) => s.ratio <= 1 && s.lamps.length <= 4));
+
+    for (const extra of [{ quality: 'low' }, {}, { adaptive_quality: 'no' }]) {
+      const without = await run(extra, 70);
+      assert.equal(without.start.step, null);
+      assert.deepEqual(without.changes, [], 'without the option nothing changes');
+    }
+  },
+);
+
+for (const extralightmode of ['no', 'yes'])
+  test(
+    `adaptive_quality: 20 changes of step leave the memory of the GPU and the scene as they were (extralightmode: ${extralightmode})`,
+    { timeout: TIMEOUT },
+    async () => {
+      const { page, errors } = await open(
+        house({ adaptive_quality: 'yes', extralightmode, max_shadows: 4, entities: [fan, ...lamps(8).slice(1)] }),
+        states(),
+        smallScreen,
+      );
+      await fakeFrames(page);
+      const look = () =>
+        page.evaluate(() => {
+          const card = window.__card;
+          card._render();
+          let objects = 0;
+          card._scene.traverse(() => objects++);
+          const { memory, programs } = card._renderer.info;
+          return { objects, geometries: memory.geometries, textures: memory.textures, programs: programs.length };
+        });
+      const [before, top] = [await look(), await quality(page)];
+      const steps = [];
+      let first;
+      while (steps.length < 20) {
+        for (const ms of [70, 16.7]) {
+          // The wait to go up again gets longer each time: not what is tried here.
+          await page.evaluate(() => (window.__card._pace = { ...window.__card._pace, rise: 10000, trial: -1 }));
+          steps.push(...(await paceFrames(page, ms, ms > 50 ? 25 : 60)).map((s) => s.step));
+        }
+        first ||= await look();
+      }
+      assert.deepEqual(steps.slice(0, 8), [1, 2, 3, 4, 3, 2, 1, 0]);
+      const after = await look();
+      assert.deepEqual(await quality(page), top);
+      assert.deepEqual(
+        [after.objects, after.geometries, after.textures],
+        [before.objects, before.geometries, before.textures],
+      );
+      // The shaders of each step are made once and kept, as three.js does for every number of lights.
+      assert.equal(after.programs, first.programs, 'no shader more after the first time');
+      assert.ok((await brightness(page)) > 0.03, 'the model is drawn');
+      assert.deepEqual(errors, []);
+      await page.close();
+    },
+  );
+
+test(
+  'adaptive_quality: the view turned by hand counts too, a frame now and then does not',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      house({ adaptive_quality: 'yes', shadow: 'no', sun: 'no' }),
+      states(),
+      sharpScreen,
+    );
+    // The frames of the page, at the times of the test. ask: every so many frames the view turns.
+    const turn = (ms, seconds, every = 1) =>
+      page.evaluate(
+        ([ms, seconds, every]) => {
+          const card = window.__card;
+          window.__queue ||= [];
+          window.__time ||= performance.now();
+          window.requestAnimationFrame = (callback) => window.__queue.push(callback);
+          let drawn = 0;
+          const render = card._renderer.render;
+          card._renderer.render = () => drawn++;
+          let turns = 0;
+          for (let i = 0; i * ms < seconds * 1000; i++) {
+            if (i % every === 0) {
+              card._changeListener();
+              turns++;
+            }
+            window.__time += ms;
+            window.__queue.splice(0).forEach((callback) => callback(window.__time));
+          }
+          window.__time += ms;
+          window.__queue.splice(0).forEach((callback) => callback(window.__time));
+          card._renderer.render = render;
+          return { step: card._pace.step, ratio: card._renderer.getPixelRatio(), extra: drawn - turns };
+        },
+        [ms, seconds, every],
+      );
+    assert.deepEqual(await turn(70, 60, 20), { step: 0, ratio: 2, extra: 0 }, 'a frame now and then');
+    assert.deepEqual(await turn(16.7, 20), { step: 0, ratio: 2, extra: 0 });
+    // A frame more for each change, in the task that empties the canvas.
+    assert.deepEqual(await turn(70, 30), { step: 2, ratio: 1, extra: 2 }, 'the view turns slowly');
+    assert.deepEqual(await turn(16.7, 50), { step: 0, ratio: 2, extra: 2 });
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'show_performance: a card that was away while something moved shows its frames per second again',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      house({ show_performance: 'yes', adaptive_quality: 'yes', language: 'en', shadow: 'no', entities: [fan] }),
+      states(),
+      smallCard,
+    );
+    await fakeFrames(page);
+    await loopFrames(page, 50, 24);
+    await eventually(async () => (await performancePanel(page)).fps === '20', '20 frames a second');
+    // Another view of the dashboard for an hour, by the clock of the frames; the fan never stopped.
+    const pace = await page.evaluate(() => {
+      const card = window.__card;
+      const parent = card.parentNode;
+      card.remove();
+      window.__time += 3600000;
+      parent.appendChild(card);
+      for (let i = 0; i < 50; i++) card._animationLoop((window.__time += 25));
+      return { kept: card._meter._frames.length, step: card._pace.step };
+    });
+    assert.ok(pace.kept <= 50, 'the time away is not a frame: ' + pace.kept);
+    assert.equal(pace.step, 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'adaptive_quality: a context lost and given back while fewer lamps have a shadow, then all of them again',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      house({ adaptive_quality: 'yes', sun: 'no', max_shadows: 4, entities: [fan, ...lamps(8).slice(1)] }),
+      states(),
+      smallScreen,
+    );
+    await fakeFrames(page);
+    const light = await brightness(page);
+    await paceFrames(page, 70, 30);
+    assert.equal((await quality(page)).lamps.length, 1);
+    await page.evaluate(async () => {
+      const card = window.__card;
+      const back = new Promise((r) => card._renderer.domElement.addEventListener('webglcontextrestored', r));
+      const lose = card._renderer.getContext().getExtension('WEBGL_lose_context');
+      lose.loseContext();
+      await new Promise((r) => setTimeout(r, 100));
+      lose.restoreContext();
+      await back;
+    });
+    // The lamps go off before they get their shadow back.
+    for (let k = 2; k <= 8; k++) await page.evaluate((k) => window.__setState('light.lamp_' + k, 'off', {}), k);
+    await paceFrames(page, 16.7, 80);
+    assert.deepEqual([(await quality(page)).step, (await quality(page)).lamps.length], [0, 4]);
+    assert.equal(
+      await page.evaluate(() => {
+        const card = window.__card;
+        card._render();
+        return card._renderer.getContext().getError();
+      }),
+      0,
+      'every shadow map is there',
+    );
+    for (let k = 2; k <= 8; k++)
+      await page.evaluate((k) => window.__setState('light.lamp_' + k, 'on', { brightness: 60 }), k);
+    assert.ok(Math.abs((await brightness(page)) - light) < 0.01, 'drawn as before');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+test(
+  'adaptive_quality: with extralightmode the lamps that come on later can give up their shadows too',
+  { timeout: TIMEOUT },
+  async () => {
+    const off = Object.fromEntries(
+      Array.from({ length: 8 }, (_, k) => [`light.lamp_${k + 1}`, { state: k ? 'off' : 'on', attributes: {} }]),
+    );
+    const { page, errors } = await open(
+      house({ adaptive_quality: 'yes', extralightmode: 'yes', entities: [fan, ...lamps(8).slice(1)] }),
+      states(off),
+      smallScreen,
+    );
+    await fakeFrames(page);
+    assert.deepEqual(
+      (await paceFrames(page, 70, 60)).map((s) => s.step),
+      [1, 2],
+      'by day: the resolution only',
+    );
+    for (let k = 2; k <= 8; k++)
+      await page.evaluate((k) => window.__setState('light.lamp_' + k, 'on', { brightness: 60 }), k);
+    assert.equal((await quality(page)).lamps.length, 7);
+    const evening = await paceFrames(page, 70, 60);
+    assert.deepEqual(
+      evening.map((s) => [s.step, s.lamps.length]),
+      [
+        [3, 3],
+        [4, 1],
+      ],
+    );
+    for (let k = 2; k <= 8; k++) await page.evaluate((k) => window.__setState('light.lamp_' + k, 'off', {}), k);
+    assert.deepEqual([(await quality(page)).lamps.length, (await quality(page)).step], [0, 2]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+
+// The camera in the direction of the house configuration, at a distance from the middle.
+const cameraAt = (page, distance) =>
+  page.evaluate((distance) => {
+    const card = window.__card;
+    card._camera.position.set(0, 0.762 * distance, 0.648 * distance);
+    card._controls.update();
+    card._render();
+  }, distance);
+
+test(
+  'hide_small_objects: from afar the smallest objects are not drawn and near they all come back; never what an entity, a view, a marker or a group names, and a tap finds them all',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = {
+      objfile: 'full.obj',
+      click: 'yes',
+      sun: 'yes',
+      camera_max_distance: 20000,
+      object_groups: [{ object_group: 'set', objects: ['cup_4'] }],
+      zoom_areas: [{ zoom: 'Cup', object_id: 'cup_3' }],
+      markers: [{ entity: 'sensor.t_living', object_id: 'cup_2' }],
+      entities: [
+        { entity: 'light.lamp_1', type3d: 'light', object_id: 'lamp_1', light: { lumens: 300 } },
+        { entity: 'light.group', type3d: 'color', object_id: 'cup_1', colorcondition: [{ state: 'on', color: 'red' }] },
+        {
+          entity: 'light.lamp_2',
+          type3d: 'gesture',
+          object_id: 'cup_2*',
+          gesture: { domain: 'light', service: 'toggle' },
+        },
+      ],
+    };
+    const look = (page) =>
+      page.evaluate(() => {
+        const card = window.__card;
+        card._render();
+        const { calls, triangles } = card._renderer.info.render;
+        const drawn = [];
+        card._bboxmodel.traverse((o) => o.isMesh && o.layers.test(card._camera.layers) && drawn.push(o.name));
+        let objects = 0;
+        card._scene.traverse(() => objects++);
+        return { calls, triangles, drawn, objects, memory: { ...card._renderer.info.memory } };
+      });
+    const { page: plain, errors: e1 } = await open(house(config), states(), smallCard);
+    const { page, errors } = await open(house({ ...config, hide_small_objects: 'yes' }), states(), smallCard);
+
+    // Near: the same as without the option.
+    for (const p of [plain, page]) await cameraAt(p, 700);
+    const near = [await look(plain), await look(page)];
+    const all = near[0].drawn.length;
+    assert.ok(near[1].drawn.length > all * 0.5);
+    for (const p of [plain, page]) await cameraAt(p, 250);
+    const close = [await look(plain), await look(page)];
+    assert.equal(close[1].drawn.length, all, 'near, every object is there');
+    assert.deepEqual([close[1].calls, close[1].triangles], [close[0].calls, close[0].triangles]);
+    assert.equal(close[1].objects, close[0].objects, 'no object more in the scene');
+
+    // From afar: fewer, and only small ones that nothing names.
+    for (const p of [plain, page]) await cameraAt(p, 5000);
+    const far = [await look(plain), await look(page)];
+    assert.equal(far[0].drawn.length, all, 'without the option all of them');
+    assert.ok(far[1].calls < far[0].calls - 50, `fewer draw calls: ${far[1].calls} of ${far[0].calls}`);
+    assert.ok(far[1].triangles < far[0].triangles - 600, `and triangles: ${far[1].triangles} of ${far[0].triangles}`);
+    const hidden = far[0].drawn.filter((name) => !far[1].drawn.includes(name));
+    assert.ok(hidden.length >= 40 && hidden.includes('cup_5'));
+    assert.ok(
+      !hidden.some((name) => /^(wall|floor|ground|bed|sofa|table|wardrobe|tv)/.test(name)),
+      'not the large ones',
+    );
+    for (const name of ['cup_1', 'cup_2', 'cup_3', 'cup_4', 'cup_20', 'cup_29', 'lamp_1'])
+      assert.ok(far[1].drawn.includes(name), name + ' is named by the configuration');
+    assert.deepEqual(far[1].memory, close[1].memory, 'nothing is made or freed');
+
+    // A tap from there finds the hidden objects too, and the entities do what they do.
+    const taps = (p) =>
+      p.evaluate(() => {
+        const card = window.__card;
+        const rect = card._renderer.domElement.getBoundingClientRect();
+        return ['cup_1', 'cup_5', 'cup_21', 'bed'].map((name) => {
+          const o = card._scene.getObjectByName(name);
+          o.geometry.computeBoundingBox();
+          const at = o.geometry.boundingBox.getCenter(card._camera.position.clone());
+          at.y = o.geometry.boundingBox.max.y;
+          at.applyMatrix4(o.matrixWorld).project(card._camera);
+          const hits = card._getintersect(
+            rect.left + ((at.x + 1) / 2) * rect.width,
+            rect.top + ((1 - at.y) / 2) * rect.height,
+          );
+          return hits.some((hit) => hit.object.name === name);
+        });
+      });
+    assert.deepEqual(await taps(page), await taps(plain));
+    assert.equal((await taps(page))[1], true, 'a hidden cup is still there for a tap');
+
+    // No flicker at the limit: hidden under 6 pixels, drawn again from 7. Between them, as it was.
+    const shownAt = (pixels) =>
+      page.evaluate((pixels) => {
+        const card = window.__card;
+        const cup = card._scene.getObjectByName('cup_5');
+        cup.geometry.computeBoundingSphere();
+        const { center, radius } = cup.geometry.boundingSphere.clone().applyMatrix4(cup.matrixWorld);
+        const scale = card._renderer.domElement.clientHeight / 2 / Math.tan((card._camera.fov * Math.PI) / 360);
+        const away = card._camera.position.clone().set(0, 0.762, 0.648).normalize();
+        card._camera.position.copy(center).addScaledVector(away, (2 * radius * scale) / pixels);
+        card._render();
+        return cup.layers.test(card._camera.layers);
+      }, pixels);
+    const shown = [];
+    for (const pixels of [8, 6.5, 5.8, 6.5, 7.2, 6.5]) shown.push(await shownAt(pixels));
+    assert.deepEqual(shown, [true, true, false, false, true, true]);
+
+    // A frame drawn while the card takes no room (a hidden tab) hides nothing more.
+    await cameraAt(page, 250);
+    const inTab = await page.evaluate(() => {
+      const card = window.__card;
+      const count = () => {
+        let drawn = 0;
+        card._bboxmodel.traverse((o) => o.isMesh && o.layers.test(card._camera.layers) && drawn++);
+        return drawn;
+      };
+      card.style.display = 'none';
+      card._render();
+      const hidden = count();
+      card.style.display = '';
+      // selectionMode: whatever a tap may colour is drawn, from afar too.
+      card._selectionModeEnabled = true;
+      card._camera.position.multiplyScalar(20);
+      card._render();
+      const selecting = count();
+      card._selectionModeEnabled = false;
+      card._render();
+      return [hidden, selecting, count()];
+    });
+    assert.deepEqual(inTab.slice(0, 2), [all, all]);
+    assert.ok(inTab[2] < all - 40);
+
+    // Back near: as at the start.
+    await cameraAt(page, 250);
+    assert.deepEqual((await look(page)).drawn, close[1].drawn);
+    assert.deepEqual([...errors, ...e1], []);
+    await page.close();
+    await plain.close();
+  },
+);
+
+test(
+  'hide_small_objects: the shadows are drawn with the hidden objects too, also after a context given back; no frame more while the card is still',
+  { timeout: TIMEOUT },
+  async () => {
+    // The draw calls of the shadow maps alone, from afar.
+    const shadows = (page) =>
+      page.evaluate(() => {
+        const card = window.__card;
+        card._render();
+        const without = card._renderer.info.render.calls;
+        card._invalidateShadows();
+        card._render();
+        return card._renderer.info.render.calls - without;
+      });
+    const config = { objfile: 'full.obj', camera_max_distance: 20000, entities: lamps(2) };
+    const counts = [];
+    for (const hide_small_objects of ['no', 'yes']) {
+      const { page, errors } = await open(house({ ...config, hide_small_objects }), states(), smallCard);
+      await cameraAt(page, 5000);
+      counts.push(await shadows(page));
+      await page.evaluate(async () => {
+        const card = window.__card;
+        const back = new Promise((r) => card._renderer.domElement.addEventListener('webglcontextrestored', r));
+        const lose = card._renderer.getContext().getExtension('WEBGL_lose_context');
+        lose.loseContext();
+        await new Promise((r) => setTimeout(r, 100));
+        lose.restoreContext();
+        await back;
+      });
+      counts.push(await shadows(page));
+      const before = await frames(page);
+      await page.waitForTimeout(500);
+      assert.equal(await frames(page), before, 'a still card draws nothing');
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+    assert.ok(counts[0] > 100);
+    assert.equal(counts[2], counts[0], 'the same shadows with the option');
+    assert.equal(counts[3], counts[1], 'and after the context is back');
+  },
+);
+
+// What light-extras.ts put in the scene, and the mean colour of an object in the middle of the canvas.
+const extras = (page) =>
+  page.evaluate(() => {
+    const card = window.__card;
+    card._render();
+    const mirrors = {};
+    card._bboxmodel.traverse((o) => o.isMesh && o.material.envMap && (mirrors[o.name] = o.material.reflectivity));
+    const indirect = card._scene.getObjectByName('f3d_indirect');
+    const volumes = [];
+    card._scene.traverse((o) => o.isMesh && o.material.userData?.f3dMatt && volumes.push(o.material));
+    let objects = 0;
+    card._scene.traverse(() => objects++);
+    const { memory, programs, render } = card._renderer.info;
+    return {
+      mirrors,
+      volumes: volumes.length,
+      mirrorsOfVolumes: volumes.filter((m) => m.envMap).length,
+      indirect: indirect && indirect.visible ? indirect.intensity : undefined,
+      color: indirect && [indirect.color.r, indirect.color.g, indirect.color.b],
+      objects,
+      calls: render.calls,
+      geometries: memory.geometries,
+      textures: memory.textures,
+      programs: programs.length,
+      units: card._textureUnits.units,
+    };
+  });
+// The frame asked for by the last change of state is drawn: from here a still card draws none.
+const settled = (page) =>
+  page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+const sunAt = (elevation) => ({
+  'sun.sun': { state: elevation > 0 ? 'above_horizon' : 'below_horizon', attributes: { azimuth: 200, elevation } },
+});
+// The coloured volume of a room: see-through, but not glass (the name of the object must have "room").
+const ROOM = {
+  entity: 'sensor.t_living',
+  type3d: 'room',
+  object_id: 'floor_living_room',
+  room: { color: '#cccccc' },
+};
+const shiny = (extra = {}) => house({ mtlfile: 'shiny.mtl', entities: lamps(2), ...extra });
+
+test(
+  'reflections: only the shiny materials mirror, less at night, with no draw call more; without the option nothing changes',
+  { timeout: TIMEOUT },
+  async () => {
+    server.serve('/local/floor3d/rooms.obj', objFile().replace('\no floor_living\n', '\no floor_living_room\n'));
+    const shots = [];
+    const seen = [];
+    for (const reflections of [undefined, 'no', 'yes']) {
+      const { page, errors } = await open(
+        shiny({
+          objfile: 'rooms.obj',
+          reflections,
+          entities: [...lamps(2), ROOM],
+          camera_position: { x: 250, y: 620, z: 620 },
+        }),
+        states(),
+        smallCard,
+      );
+      seen.push(await extras(page));
+      shots.push(await brightness(page));
+      if (reflections === 'yes') {
+        // At night the surroundings are dark too.
+        await page.evaluate(() => window.__setState('sun.sun', 'below_horizon', { azimuth: 300, elevation: -20 }));
+        const night = await extras(page);
+        assert.deepEqual(Object.keys(night.mirrors), Object.keys(seen[2].mirrors));
+        assert.ok(night.mirrors.floor_bed > 0 && night.mirrors.floor_bed < seen[2].mirrors.floor_bed / 4);
+        await settled(page);
+        const before = await frames(page);
+        await page.waitForTimeout(500);
+        assert.equal(await frames(page), before, 'a still card draws nothing');
+      }
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+    const [none, no, yes] = seen;
+    assert.deepEqual(no, none);
+    assert.equal(shots[1], shots[0]);
+    assert.deepEqual(none.mirrors, {});
+    for (const name of ['floor_bed', 'floor_living_room', 'table', 'tv_screen', 'wardrobe'])
+      assert.ok(yes.mirrors[name] > 0, name);
+    assert.ok(yes.volumes > 0 && !yes.mirrorsOfVolumes, 'nor the coloured volume of a room');
+    assert.ok(!Object.keys(yes.mirrors).some((name) => /^(wall|ground|bed|sofa)/.test(name)), 'not the matt ones');
+    assert.ok(shots[2] > shots[0] + 0.001, 'and it shows');
+    assert.deepEqual([yes.objects, yes.calls, yes.geometries], [none.objects, none.calls, none.geometries]);
+    assert.equal(yes.textures, none.textures + 1, 'one small texture');
+  },
+);
+
+test(
+  'reflections: in a GLB model what is metal or smooth; the texture it takes is counted for the shadows; a context given back has them again',
+  { timeout: TIMEOUT },
+  async () => {
+    const config = { objfile: 'shiny.glb', mtlfile: undefined, sun: 'no' };
+    const { page: plain } = await open(shiny(config), states(), smallCard);
+    const { page, errors } = await open(shiny({ ...config, reflections: 'yes' }), states(), smallCard);
+    const [without, seen] = [await extras(plain), await extras(page)];
+    assert.ok('wardrobe' in seen.mirrors && 'floor_bed' in seen.mirrors);
+    assert.ok(!Object.keys(seen.mirrors).some((name) => /^(wall|sofa|bed)/.test(name)));
+    // The units of a model whose wardrobe has a picture too: the lookup table, the picture, the surroundings.
+    const units = (p) =>
+      p.evaluate(() => {
+        const card = window.__card;
+        const { material } = card._scene.getObjectByName('wardrobe');
+        material.map = { isTexture: true };
+        const { units } = card._materialTextures();
+        material.map = null;
+        return units;
+      });
+    assert.deepEqual([await units(plain), await units(page)], [2, 3]);
+    assert.deepEqual(without.mirrors, {});
+    const light = await brightness(page);
+    const dull = await brightness(plain);
+    assert.ok(light > dull + 0.001);
+    await page.evaluate(async () => {
+      const card = window.__card;
+      const back = new Promise((r) => card._renderer.domElement.addEventListener('webglcontextrestored', r));
+      const lose = card._renderer.getContext().getExtension('WEBGL_lose_context');
+      lose.loseContext();
+      await new Promise((r) => setTimeout(r, 100));
+      lose.restoreContext();
+      await back;
+    });
+    assert.ok(Math.abs((await brightness(page)) - light) < (light - dull) / 10, 'drawn as before');
+    assert.deepEqual(errors, []);
+    await page.close();
+    await plain.close();
+  },
+);
+
+test(
+  'indirect_light: it follows the lamps that are on and the sun, in their colour, and there is none without them',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page: plain } = await open(shiny(), states(sunAt(-20)), smallCard);
+    const { page, errors } = await open(shiny({ indirect_light: 'yes' }), states(sunAt(-20)), smallCard);
+    const lamp = (k, state, attributes = {}) =>
+      page.evaluate(
+        ([k, state, attributes]) => window.__setState('light.lamp_' + k, state, attributes),
+        [k, state, attributes],
+      );
+    const two = await extras(page);
+    assert.ok(two.indirect > 0);
+    const without = await extras(plain);
+    assert.equal(two.calls, without.calls, 'no draw call more');
+    assert.equal(two.objects, without.objects + 1, 'one light');
+    assert.equal(without.indirect, undefined);
+    assert.ok((await brightness(page)) > (await brightness(plain)) + 0.001);
+
+    await lamp(1, 'off');
+    await eventually(async () => Math.abs((await extras(page)).indirect - two.indirect / 2) < 1e-6, 'half of it');
+    await lamp(2, 'on', { brightness: 60, rgb_color: [255, 0, 0] });
+    await eventually(async () => {
+      const { color } = await extras(page);
+      return color[0] === 1 && color[1] < 0.05 && color[2] < 0.05;
+    }, 'red as the lamp');
+    // A lamp of a level that is hidden lights nothing.
+    const hidden = await page.evaluate(() => {
+      const card = window.__card;
+      const lamp = card._scene.getObjectByName('lamp_2_light');
+      lamp.parent.visible = false;
+      card._render();
+      const { intensity } = card._scene.getObjectByName('f3d_indirect');
+      lamp.parent.visible = true;
+      return intensity;
+    });
+    assert.equal(hidden, 0);
+    await lamp(2, 'off');
+    await eventually(async () => (await extras(page)).indirect === 0, 'none');
+    assert.equal(await brightness(page), await plainOff(plain), 'the same as without the option');
+
+    await page.evaluate(() => window.__setState('sun.sun', 'above_horizon', { azimuth: 200, elevation: 20 }));
+    const low = (await extras(page)).indirect;
+    await page.evaluate(() => window.__setState('sun.sun', 'above_horizon', { azimuth: 200, elevation: 60 }));
+    assert.ok(low > 0 && (await extras(page)).indirect > low * 2, 'more with the sun high');
+    await settled(page);
+    const before = await frames(page);
+    await page.waitForTimeout(500);
+    assert.equal(await frames(page), before, 'a still card draws nothing');
+    assert.deepEqual(errors, []);
+    await page.close();
+    await plain.close();
+  },
+);
+// The brightness of a card once its two lamps are off.
+async function plainOff(page) {
+  for (const k of [1, 2]) await page.evaluate((k) => window.__setState('light.lamp_' + k, 'off', {}), k);
+  await eventually(() => page.evaluate(() => window.__card._shadowLights.every((l) => l.intensity === 0)), 'all off');
+  return brightness(page);
+}
+
+test(
+  'adaptive_quality: the reflections and the indirect light are the first to go and the last to come back; 20 changes leave the memory as it was',
+  { timeout: TIMEOUT },
+  async () => {
+    const { page, errors } = await open(
+      shiny({
+        adaptive_quality: 'yes',
+        reflections: 'yes',
+        indirect_light: 'yes',
+        entities: [fan, ...lamps(4).slice(1), { ...COLOR_FLOOR }],
+      }),
+      states({ 'sensor.floor': { state: '1', attributes: {} } }),
+      smallScreen,
+    );
+    await fakeFrames(page);
+    const top = await extras(page);
+    const light = await brightness(page);
+    const ratio = (await quality(page)).ratio;
+    assert.ok(top.indirect > 0 && 'floor_living' in top.mirrors);
+    await paceFrames(page, 60, 5);
+    const less = await extras(page);
+    assert.equal((await quality(page)).step, 1);
+    assert.equal((await quality(page)).ratio, ratio, 'the resolution stays');
+    assert.deepEqual([less.mirrors, less.indirect], [{}, undefined]);
+    // An entity that takes the copy of a material made before the change has no reflections either.
+    await page.evaluate(() => window.__setState('sensor.floor', '30', {}));
+    assert.deepEqual((await extras(page)).mirrors, {});
+    await page.evaluate(() => window.__setState('sensor.floor', '1', {}));
+
+    const change = (shown) =>
+      page.evaluate((shown) => {
+        window.__card._extras.show(shown);
+        window.__card._render();
+      }, shown);
+    await change(true);
+    const first = await extras(page);
+    for (let k = 0; k < 20; k++) await change(k % 2 === 1);
+    assert.deepEqual(await extras(page), first, 'geometries, textures, programs and objects as before');
+    await change(false);
+    // Down to the last step and up again, a step at a time: the resolution and the shadows come back before.
+    await paceFrames(page, 60, 40);
+    await page.evaluate(() => (window.__card._pace = { ...window.__card._pace, rise: 10000, trial: -1 }));
+    const last = (await quality(page)).step;
+    assert.ok(last > 2);
+    const seen = [];
+    while ((await quality(page)).step > 0 && seen.length < 20) {
+      await paceFrames(page, 16.7, 12);
+      seen.push([(await quality(page)).step, 'floor_living' in (await extras(page)).mirrors]);
+    }
+    assert.ok(seen.every(([step, mirrors]) => mirrors === (step === 0)) && seen.at(-1)[0] === 0);
+    const back = await extras(page);
+    assert.deepEqual([back.mirrors, back.indirect], [top.mirrors, top.indirect]);
+    assert.ok(Math.abs((await brightness(page)) - light) < 0.002, 'drawn as at the start');
+    assert.deepEqual(errors, []);
+    await page.close();
+  },
+);
+const COLOR_FLOOR = {
+  entity: 'sensor.floor',
+  type3d: 'color',
+  object_id: 'floor_living',
+  colorcondition: [{ above: 25, color: '#ff0000' }],
+};

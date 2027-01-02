@@ -67,6 +67,8 @@ See [Sky, weather and ground](/floor3d-card/features/sky/).
 | `sun_power` | `1` | Multiplies the sunlight: a number or a numeric sensor. |
 | `sun_shadow` | `yes` | `no`: the sun casts no shadow. |
 | `sun_roof` | | The indoor floors, under an invisible roof for the sun. |
+| `reflections` | `no` | `yes`: the shiny materials of the model mirror a clear room with four windows. See [Light, sun and sky](/floor3d-card/features/light/#reflections-and-indirect-light). |
+| `indirect_light` | `no` | `yes`: the light of the sun and of the lamps also reaches the corners, as if it bounced off the walls. |
 
 See [Light, sun and sky](/floor3d-card/features/light/).
 
@@ -171,6 +173,9 @@ See [Room colours and maps](/floor3d-card/features/rooms/) and [Alarms](/floor3d
 | `max_shadows` | as many as the GPU takes | Lamps casting a shadow at once, the sun aside. |
 | `max_pixel_ratio` | `2`, `1` with quality low | The highest resolution, in pixels per CSS pixel. |
 | `max_fps` | the screen's, `30` with quality low | The most frames per second while something moves. See [Wall tablets](/floor3d-card/features/wall-tablets/#frames-per-second). |
+| `adaptive_quality` | `no` | `yes`: no reflections, a lower resolution, then fewer shadows, while the frames are slow. See [Wall tablets](/floor3d-card/features/wall-tablets/#adaptive-quality). |
+| `hide_small_objects` | `no` | `yes`: objects smaller than 6 pixels on the screen are not drawn until the camera gets near. See [Wall tablets](/floor3d-card/features/wall-tablets/#small-objects-from-afar). |
+| `show_performance` | `no` | `yes`: a panel with the frames per second and what a frame costs. See [Wall tablets](/floor3d-card/features/wall-tablets/#the-performance-panel). |
 | `log_depth` | `no` | The logarithmic depth buffer (expensive on phones). |
 | `reversed_depth` | `yes` | The reversed depth buffer, where the browser has it. |
 | `draco_decoder_path` | the one of the card | Another folder with the Draco decoder. |

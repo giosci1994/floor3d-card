@@ -92,9 +92,11 @@ const COLORS = {
   screen: [0.02, 0.02, 0.03],
 };
 
-export function mtlFile() {
+// shiny: the floors, the furniture and the screen shine, as Sweet Home 3D writes them.
+export function mtlFile({ shiny = false } = {}) {
+  const ks = (name) => (shiny && ['floor', 'wood', 'screen'].includes(name) ? '0.5 0.5 0.5\nNs 64' : '0 0 0');
   return Object.entries(COLORS)
-    .map(([name, c]) => `newmtl ${name}\nKa 0 0 0\nKd ${c.join(' ')}\nKs 0 0 0\n`)
+    .map(([name, c]) => `newmtl ${name}\nKa 0 0 0\nKd ${c.join(' ')}\nKs ${ks(name)}\n`)
     .join('');
 }
 
@@ -220,7 +222,7 @@ function png() {
   ]);
 }
 
-export function glbFile(rich = false) {
+export function glbFile(rich = false, shiny = false) {
   const names = Object.keys(COLORS);
   const materials = names.map((name) => ({
     name,
@@ -358,6 +360,11 @@ export function glbFile(rich = false) {
     accessors,
     bufferViews: views,
   };
+  if (shiny) {
+    // Metal furniture and a smooth floor, for reflections.
+    Object.assign(materials[names.indexOf('wood')].pbrMetallicRoughness, { metallicFactor: 1, roughnessFactor: 0.25 });
+    materials[names.indexOf('floor')].pbrMetallicRoughness.roughnessFactor = 0.3;
+  }
   if (rich) {
     const tex = () => ({ index: 0 });
     const wall = materials[names.indexOf('wall')];
@@ -401,4 +408,17 @@ export function glbFile(rich = false) {
     return b;
   };
   return Buffer.concat([header, head(json.length, 0x4e4f534a), json, head(bin.length, 0x004e4942), bin]);
+}
+
+// A house full of things: count cups (8 cm) and count boxes (50 cm) on the floors, one object each, for
+// hide_small_objects. cup_1, cup_2... and crate_1, crate_2...
+export function fullHouse(count = 60) {
+  const extra = [];
+  for (let i = 0; i < count; i++) {
+    const x = 330 + (i % 20) * 35;
+    const z = 440 + Math.floor(i / 20) * 180;
+    extra.push([`cup_${i + 1}`, 'fabric', x, x + 8, 6, 14, z, z + 8]);
+    extra.push([`crate_${i + 1}`, 'wood', x, x + 30, 6, 46, z + 20, z + 50]);
+  }
+  return objFile({ extra });
 }

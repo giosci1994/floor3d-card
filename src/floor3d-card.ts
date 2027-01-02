@@ -29,6 +29,11 @@ import { forgetModels, keepModel, takeModel } from './model-cache';
 import { MarkerOverlay } from './marker-overlay';
 import { ObjectNames, ObjectNamesHost } from './object-names';
 import { Kiosk } from './kiosk';
+import { Pace, QualityStep, ScreenClock, dueFrame, newPace, nextPace, pausePace, qualitySteps } from './adaptive';
+import { FrameMeter } from './frame-meter';
+import { LightExtras, LightExtrasHost } from './light-extras';
+import { SMALL_LAYER, SmallObjects, SmallObjectsHost } from './small-objects';
+import { PerformancePanel } from './performance-panel';
 import { LOW_SUN_MAP, SUN_MAP, frameLimit, lowQuality, pixelRatioLimit, shadowLimit, thisDevice } from './quality';
 import { CLIMATE_COLORS, activeAlarms, climateAction, colorAt } from './maps';
 import { localize, pickLanguage } from './localize/localize';
@@ -50,6 +55,7 @@ const DOUBLE_TAP_MS = 250; // an object with a double_tap_action waits this long
 const TAP_RADIUS = { touch: 24, mouse: 8 }; // pixels around a lamp where a tap is still for it (_nearLight)
 const LAMP_BEHIND = 60; // centimetres: a lamp this little behind something (a cupboard, a shade) still takes the tap
 const FRAME_SLACK_MS = 4; // max_fps: a frame this much earlier than its time still counts (see _animationLoop)
+const FOLLOWING_MS = 100; // a frame this soon after the one before is part of the same movement
 const CONTEXT_WAIT_MS = 3000; // a lost WebGL context that doesn't come back by itself: the card is built again after this
 const CONTEXT_REBUILDS = 3; // at most this many rebuilds after a lost context...
 const CONTEXT_REBUILD_WINDOW_MS = 60000; // ...in this time, so that a device that loses it all the time doesn't loop
@@ -169,6 +175,10 @@ export class Floor3dCard extends LitElement {
   private _roomFx = new RoomEffects(this._roomFxHost());
   // The walls in the way of the view: faded, or cut low (walls.ts).
   private _walls = new Walls(this._wallsHost());
+  // reflections and indirect_light (light-extras.ts).
+  private _extras = new LightExtras(this._extrasHost());
+  // hide_small_objects: what is only a few pixels from afar (small-objects.ts).
+  private _small = new SmallObjects(this._smallHost());
   // The rooms coloured by a map, their labels, the Map menu and its legend (rooms.ts).
   private _roomMaps = new RoomMaps(this._roomsHost());
   // The entity types in modules of their own (see entity-types.ts).
@@ -190,6 +200,19 @@ export class Floor3dCard extends LitElement {
   private _frameMs = 0; // the least time between two frames of the animation loop (max_fps); 0: none
   private _lastFrameTime?: number | null; // timestamp of the previous animation frame
   private _lastRenderTime = 0;
+  // How long the frames take while something moves: measured only for show_performance and adaptive_quality.
+  private _meter?: FrameMeter;
+  private _panel?: PerformancePanel;
+  private _lastDrawn?: number; // the last frame the loop drew; undefined: the next one follows a pause
+  private _pauses = 0; // counted, for a frame that is being measured
+  private _lastMeasured?: number; // the end of the last frame drawn without the loop
+  // adaptive_quality (adaptive.ts): the steps of the quality and the one the card is at, on this device and
+  // for now.
+  private _pace?: Pace;
+  private _steps: QualityStep[] = [];
+  private _topRatio = 1; // the pixel ratio of the configuration, at the first step
+  private _fixedCanvas = false; // a sidebar view: the height of the canvas follows its pixels, which stay
+  private _screen = new ScreenClock();
   private _lastShadowTime = 0;
   private _overlay_entity: string;
   private _overlay_state: string;
@@ -207,7 +230,10 @@ export class Floor3dCard extends LitElement {
   private _pointerCancelListener: EventListener;
   private _contextRestoredListener = (): void => this._onContextRestored();
   private _contextLostListener = (): void => this._onContextLost();
-  private _visibilityListener = (): void => this._checkContext();
+  private _visibilityListener = (): void => {
+    this._breakFrames(); // the time in the background is not the time of a frame
+    this._checkContext();
+  };
   private _contextLost = false; // the browser took the WebGL context away and it hasn't come back
   private _contextWaitMs = CONTEXT_WAIT_MS;
   private _contextWindowMs = CONTEXT_REBUILD_WINDOW_MS;
@@ -348,6 +374,7 @@ export class Floor3dCard extends LitElement {
       this._boxes.subscribeWeather();
       this._boxes.connect();
       this._renderBoxes(true); // the pictures of the cameras start again
+      this._panel?.refresh();
       this._startKiosk();
     }
   }
@@ -372,6 +399,8 @@ export class Floor3dCard extends LitElement {
     this._cameras.disconnect();
     this._markers.disconnect();
     this._names.disconnect();
+    this._panel?.pause();
+    this._breakFrames();
     this._kiosk.stop();
     // The preview going away while the editor is paused (Home Assistant replaces it at every change
     // of the config): the next one shows its last picture, with the camera where it was.
@@ -458,6 +487,7 @@ export class Floor3dCard extends LitElement {
     this._textureUnits = undefined;
     this._trackers.reset();
     this._env.reset();
+    this._extras.reset();
     this._weatherFx.reset();
     this._roomFx.reset();
 
@@ -509,11 +539,14 @@ export class Floor3dCard extends LitElement {
     this._contextTimer = undefined;
     this._contextLost = false;
     this._showRestoring(false);
+    if (this._renderer) this._env.keepSunRoof();
     if (!this._renderer || !this._modelready) return;
     for (const light of this._shadowLights) {
       if (light.castShadow) {
         light.shadow.needsUpdate = true;
         light.userData.shadowStale = false;
+      } else {
+        light.shadow.needsUpdate = true; // its shadow map is gone too: drawn again when it casts one
       }
     }
     this._renderer.shadowMap.needsUpdate = true;
@@ -720,9 +753,141 @@ export class Floor3dCard extends LitElement {
     //render the model
     this._updateNearPlane(); // also when what is around the house has just been loaded
     this._env.aimTorch();
-    this._renderer.render(this._scene, this._camera);
+    this._draw();
     this._cameras.placePins();
     this._markers.place();
+  }
+
+  private _draw(): void {
+    this._small.update();
+    this._extras.update();
+    if (!this._panel) {
+      this._renderer.render(this._scene, this._camera);
+      return;
+    }
+    const start = performance.now();
+    this._renderer.render(this._scene, this._camera);
+    this._panel.drawn(performance.now() - start);
+  }
+
+  // show_performance and adaptive_quality: how long the frames take, for the panel that shows it and for the
+  // steps of the quality. A model that is loaded again starts from the quality of the configuration.
+  private _initPerformance(): void {
+    this._panel?.remove();
+    this._panel = undefined;
+    this._meter = undefined;
+    this._lastDrawn = undefined;
+    this._pace = switchOn(this._config, 'adaptive_quality', false) ? newPace() : undefined;
+    if (!switchOn(this._config, 'show_performance', false)) return;
+    this._meter = new FrameMeter();
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    this._panel = new PerformancePanel(
+      {
+        get card() {
+          return card._card;
+        },
+        get renderer() {
+          return card._renderer;
+        },
+        get shadows() {
+          const casting = card._renderer.shadowMap.enabled ? card._shadowLights.filter((l) => l.castShadow) : [];
+          const sun = casting.includes(card._env.sun);
+          return { lamps: casting.length - (sun ? 1 : 0), sun };
+        },
+        get quality() {
+          return card._pace && { step: card._pace.step, last: card._steps.length - 1 };
+        },
+        language: () => card._language(),
+        t: (key, vars) => card._t(key, vars),
+      },
+      this._meter,
+    );
+  }
+
+  // The loop is about to draw a frame: the one before it was on the screen until now.
+  // limits: the least times the card itself leaves between two frames.
+  private _measureLoop(now: number, limits: number[]): void {
+    if (this._lastDrawn !== undefined) {
+      this._meter?.add(now, now - this._lastDrawn);
+      this._adapt(now - this._lastDrawn, dueFrame(limits, this._screen.interval));
+    }
+    this._lastDrawn = now;
+  }
+
+  // A frame drawn without the loop (the view turned by hand): how long it took is the time to the next
+  // frame of the page, in which nothing is drawn for this.
+  private _measureFrame(start: number): void {
+    const pauses = this._pauses;
+    requestAnimationFrame((time) => {
+      if (pauses !== this._pauses) return; // the page was in the background, or the card away
+      this._meter?.add(time, time - start);
+      // Only frame after frame: a single one, for a change of state, says nothing about the speed.
+      const follows = this._lastMeasured !== undefined && start - this._lastMeasured < FOLLOWING_MS;
+      this._lastMeasured = time;
+      if (!this._pace || !this._modelready) return;
+      if (!follows) this._pace = pausePace(this._pace);
+      else if (this._adapt(time - start, 0)) this._render();
+    });
+  }
+
+  // The movement starts again after a pause.
+  private _breakFrames(): void {
+    this._pauses++;
+    this._screen.pause();
+    this._lastDrawn = undefined;
+    this._lastMeasured = undefined;
+    if (this._pace) this._pace = pausePace(this._pace);
+  }
+
+  // adaptive_quality: a frame took ms and was due in so many (dueFrame). True when the quality changed: the
+  // canvas must be drawn in the same task, as a new resolution empties it.
+  private _adapt(ms: number, due: number): boolean {
+    if (!this._pace) return false;
+    const before = this._pace.step;
+    this._updateSteps();
+    this._pace = nextPace(this._pace, ms, due, this._steps.length - 1);
+    if (this._pace.step === before) return false;
+    const { ratio } = this._steps[this._pace.step];
+    if (ratio !== this._renderer.getPixelRatio()) this._renderer.setPixelRatio(ratio);
+    this._extras.show(this._steps[this._pace.step].extras !== false);
+    this._pickShadows();
+    return true;
+  }
+
+  // The steps go down from what the configuration asks for. The lamps are those that would cast a shadow
+  // without them: with extralightmode they change as the lamps are switched, and the steps with them.
+  private _updateSteps(): void {
+    const lamps = this._renderer.shadowMap.enabled ? this._shadowLamps().length : 0;
+    const top: QualityStep = { ratio: this._topRatio, lamps };
+    if (this._extras.on) top.extras = true;
+    this._steps = qualitySteps(top, !this._fixedCanvas);
+    const last = this._steps.length - 1;
+    if (this._pace.step > last) this._pace = { ...this._pace, step: last };
+  }
+
+  // The lamps that cast a shadow as the configuration and the GPU allow: those that are on first, in the
+  // order of the configuration.
+  private _shadowLamps(): ShadowLight[] {
+    const sun = this._env.sun;
+    const lamps = this._shadowLights.filter((l) => l !== sun);
+    const on = lamps.filter((l) => l.intensity > 0);
+    const off = this._config.extralightmode == 'yes' ? [] : lamps.filter((l) => l.intensity <= 0);
+    return on.concat(off).slice(0, Math.max(0, this._shadowBudget() - (sun && sun.castShadow ? 1 : 0)));
+  }
+
+  // The lamps that cast a shadow at this step of adaptive_quality.
+  private _pickShadows(): void {
+    this._updateSteps();
+    const casting = this._shadowLamps().slice(0, this._steps[this._pace.step].lamps);
+    this._shadowLights.forEach((light) => {
+      const cast = casting.includes(light);
+      if (light === this._env.sun || cast === light.castShadow) return;
+      light.castShadow = cast;
+      if (cast) this._redrawShadow(light);
+    });
+    // What moved while a lamp cast no shadow is waiting for it.
+    this._renderer.shadowMap.needsUpdate = true;
   }
 
   // Objects of the model under a point of the screen (client coordinates), nearest first. Hidden
@@ -737,6 +902,7 @@ export class Floor3dCard extends LitElement {
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
     const raycaster = new THREE.Raycaster();
+    raycaster.layers.enable(SMALL_LAYER); // hide_small_objects: a hidden object is still there for a tap
     raycaster.setFromCamera(mouse, this._camera);
     // A faded wall lets the tap through, to what is behind it.
     return raycaster
@@ -1519,7 +1685,7 @@ export class Floor3dCard extends LitElement {
         this._renderer.domElement.parentElement.clientHeight,
         !this._issidebar(),
       );
-      this._renderer.render(this._scene, this._camera);
+      this._draw();
     }
     this._cameras.placePins();
     this._markers.place();
@@ -1636,6 +1802,7 @@ export class Floor3dCard extends LitElement {
     //load the model into the GL Renderer
 
     this._modelready = false;
+    this._initPerformance();
 
     //create and initialize scene and camera
 
@@ -1951,9 +2118,9 @@ export class Floor3dCard extends LitElement {
 
       // Phones report 3x or more: 9 times the pixels of 1x for a difference hard to see. With quality:
       // low, 1 (see pixelRatioLimit).
-      this._renderer.setPixelRatio(
-        Math.min(window.devicePixelRatio || 1, pixelRatioLimit(this._config, this._lowQuality)),
-      );
+      this._topRatio = Math.min(window.devicePixelRatio || 1, pixelRatioLimit(this._config, this._lowQuality));
+      this._renderer.setPixelRatio(this._topRatio);
+      this._fixedCanvas = !!this._pace && this._issidebar();
 
       this._controls.maxPolarAngle = (0.85 * Math.PI) / 2;
       // camera_pan: ground. Two fingers move the view along the ground, never under it or up in the sky.
@@ -1973,6 +2140,7 @@ export class Floor3dCard extends LitElement {
       }
 
       this._env.init();
+      this._extras.init();
       this._weatherFx.init();
 
       this._applyShadowBudget();
@@ -1981,6 +2149,7 @@ export class Floor3dCard extends LitElement {
       this._roomFx.init();
 
       this._walls.init();
+      this._small.init();
 
       this._getOverlay();
 
@@ -2998,6 +3167,12 @@ export class Floor3dCard extends LitElement {
   // A light was switched on or changed: redraw its shadow map only if it is out of date
   // (or always, with force, when the light itself moved).
   private _refreshLightShadow(light: ShadowLight, force = false): void {
+    // adaptive_quality: a lamp switched on takes the shadow of one that is off.
+    if (this._pace?.step && light !== this._env.sun) this._pickShadows();
+    this._redrawShadow(light, force);
+  }
+
+  private _redrawShadow(light: ShadowLight, force = false): void {
     if (!light.castShadow || !light.shadow) return;
     const missing = !light.shadow.map; // never drawn: it must exist even while the light is off
     if (!missing && light.intensity <= 0) return;
@@ -3033,9 +3208,11 @@ export class Floor3dCard extends LitElement {
   private _scheduleRender(): void {
     if (this._renderPending || this._to_animate) return;
     this._renderPending = true;
-    requestAnimationFrame(() => {
+    requestAnimationFrame((time) => {
       this._renderPending = false;
-      if (this._renderer) this._render();
+      if (!this._renderer) return;
+      this._render();
+      if (this._meter || this._pace) this._measureFrame(time);
     });
   }
 
@@ -3402,6 +3579,79 @@ export class Floor3dCard extends LitElement {
     };
   }
 
+  // What the reflections and the indirect light read of the card.
+  private _extrasHost(): LightExtrasHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    return {
+      get reflections() {
+        return switchOn(card._config, 'reflections', false);
+      },
+      get indirect() {
+        return switchOn(card._config, 'indirect_light', false);
+      },
+      get scene() {
+        return card._scene;
+      },
+      get model() {
+        return card._bboxmodel;
+      },
+      get levels() {
+        return card._levels.filter((level) => level).length;
+      },
+      get sun() {
+        return card._env.sun;
+      },
+      get day() {
+        return card._env.day;
+      },
+      // The materials of the entities with a color, and those under a tint or a selection.
+      get spares() {
+        const spares: THREE.Material[] = [];
+        const add = (m: THREE.Material | THREE.Material[]): void => {
+          (Array.isArray(m) ? m : [m]).forEach((one) => one && spares.push(one));
+        };
+        (card._initialmaterial || []).concat(card._clonedmaterial || []).forEach((own) => own.forEach(add));
+        Object.values(card._initialobjectmaterials).forEach(add);
+        // Of every level: _raycasting has only those on show.
+        card._raycastinglevels
+          .flat()
+          .forEach(({ userData }) => [userData.baseMaterial, userData.tintMaterial].forEach(add));
+        return spares;
+      },
+    };
+  }
+
+  // What the small objects read of the card.
+  private _smallHost(): SmallObjectsHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const card = this;
+    return {
+      get on() {
+        return switchOn(card._config, 'hide_small_objects', false);
+      },
+      get selecting() {
+        return card._selectionModeEnabled;
+      },
+      get config() {
+        return card._config;
+      },
+      get model() {
+        return card._bboxmodel;
+      },
+      get objects() {
+        return card._raycastinglevels.flat();
+      },
+      get camera() {
+        return card._camera;
+      },
+      get renderer() {
+        return card._renderer;
+      },
+      objectNamesFor: (ids) => card._objectNamesFor(ids),
+    };
+  }
+
   // --- Rooms (rooms.ts) ----------------------------------------------------------------------------
 
   // What the rooms read of the card.
@@ -3659,6 +3909,7 @@ export class Floor3dCard extends LitElement {
   // objects themselves) doesn't count, nor a hidden object or one you see through (the glass of a window).
   private _seen(box: THREE.Box3, target: THREE.Vector3, from: THREE.Vector3): boolean {
     const raycaster = new THREE.Raycaster(from, target.clone().sub(from).normalize(), 0, from.distanceTo(target));
+    raycaster.layers.enable(SMALL_LAYER);
     const inside = box.clone().expandByScalar(5);
     return !raycaster
       .intersectObjects(this._raycasting || [], false)
@@ -3860,6 +4111,7 @@ export class Floor3dCard extends LitElement {
     if (this._isVisible !== false && this._needsAnimationLoop()) {
       if (!this._to_animate) {
         this._lastFrameTime = null;
+        this._breakFrames();
         this._lastShadowTime = performance.now(); // nothing has moved yet
       }
       this._to_animate = true;
@@ -3875,6 +4127,7 @@ export class Floor3dCard extends LitElement {
 
   private _animationLoop(time?: number) {
     const now = time !== undefined ? time : performance.now();
+    if (this._pace) this._screen.tick(now);
     // max_fps: a frame that comes too soon is left out, and the time is counted from the last one
     // that was drawn, so what moves keeps its speed. A few ms of slack: the screen's frames come
     // every 16.7 ms, a little early or late, and one at 33.2 ms must count for 30 fps.
@@ -3915,17 +4168,19 @@ export class Floor3dCard extends LitElement {
 
     // Trackers, the shower and the weather do not need every frame of the display (the last one is always drawn).
     const light = !rotating && !tweening;
-    const throttled =
+    const slow =
       light &&
-      now - this._lastRenderTime < LIGHT_ANIMATION_FRAME_MS &&
       (showering ||
         this._alarmPulse ||
         this._roomAlarms ||
         this._trackers.needAnimation() ||
         this._weatherFx.running ||
         this._roomFx.running);
+    const throttled = slow && now - this._lastRenderTime < LIGHT_ANIMATION_FRAME_MS;
     if (!throttled && (this._isVisible || this._needsAnimationLoop())) {
       this._lastRenderTime = now;
+      if (this._meter || this._pace)
+        this._measureLoop(now, [this._frameMs - FRAME_SLACK_MS, slow ? LIGHT_ANIMATION_FRAME_MS : 0]);
       this._render();
     }
 

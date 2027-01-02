@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { glbFile, mtlFile, objFile } from './model.mjs';
+import { fullHouse, glbFile, mtlFile, objFile } from './model.mjs';
 
 const root = new URL('../../', import.meta.url).pathname;
 const TYPES = {
@@ -26,9 +26,12 @@ export async function start() {
     ['/local/floor3d/gap.obj', objFile({ level1: ['floor_bed', 'bed', 'wardrobe'], upper: 'lvl002' })],
     ['/local/floor3d/covers.obj', objFile({ covers: true })],
     ['/local/floor3d/basement.obj', objFile({ basement: true })], // the house on a basement
+    ['/local/floor3d/full.obj', fullHouse()], // many small objects
     ['/local/floor3d/home.mtl', mtlFile()],
+    ['/local/floor3d/shiny.mtl', mtlFile({ shiny: true })], // reflections
     ['/local/floor3d/home.glb', glbFile()],
     ['/local/floor3d/rich.glb', glbFile(true)],
+    ['/local/floor3d/shiny.glb', glbFile(false, true)],
     // The GLB house compressed with Draco: npx @gltf-transform/cli draco home.glb home-draco.glb
     ['/local/floor3d/draco.glb', fs.readFileSync(path.join(root, 'test/browser/home-draco.glb'))],
     ['/api/camera_proxy/camera.door', GIF],

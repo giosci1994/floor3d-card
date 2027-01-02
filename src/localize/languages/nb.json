@@ -78,6 +78,22 @@
     "box_collapse": "Skjul",
     "camera_icons": "Kameraikoner",
     "weather_effects": "Væreffekter",
-    "room_effects": "Romanimasjoner"
+    "room_effects": "Romanimasjoner",
+    "perf_fps": "Bilder per sekund",
+    "perf_still": "i ro",
+    "perf_draw": "Tegnetid",
+    "perf_triangles": "Trekanter",
+    "perf_calls": "Tegnekall",
+    "perf_textures": "Teksturer",
+    "perf_geometries": "Geometrier",
+    "perf_resolution": "Oppløsning",
+    "perf_shadows": "Skygger",
+    "perf_lamp": "1 lampe",
+    "perf_lamps": "{count} lamper",
+    "perf_sun": "sol",
+    "perf_memory": "Minne (JS)",
+    "perf_quality": "Kvalitet",
+    "perf_full": "full",
+    "perf_reduced": "redusert, {step} av {last}"
   }
 }

@@ -294,6 +294,31 @@ export const cardStyles = css`
       transform: scale(0.92);
     }
   }
+  /* show_performance: at the middle of the left side, between the boxes of the corners. Taps go through it. */
+  .f3d-performance {
+    position: absolute;
+    z-index: 1000;
+    top: 50%;
+    left: 10px;
+    transform: translateY(-50%);
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 1px 10px;
+    max-width: calc(100% - 20px);
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.55);
+    color: white;
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    font-size: 12px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .f3d-performance .value {
+    text-align: right;
+  }
   /* The buttons of the bars of the views and of selectionMode: a text button, as the Material one
      they were until 2.12.0 (it brought Lit 2 into the card). */
   .f3d-bar-button {

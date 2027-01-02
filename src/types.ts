@@ -114,6 +114,11 @@ export interface Floor3dCardConfig {
   quality: string; // high (the default), low, or auto: low on a weak device (see quality.ts)
   max_shadows: number | string; // lamps casting a shadow at once
   max_fps: number | string; // most frames per second while something moves (30 with quality low)
+  adaptive_quality?: string; // yes: a little less quality while the frames are slow (adaptive.ts)
+  hide_small_objects?: string; // yes: what is only a few pixels from afar is not drawn (small-objects.ts)
+  reflections?: string; // yes: the shiny materials mirror a drawing of the surroundings (light-extras.ts)
+  indirect_light?: string; // yes: the light of the sun and the lamps that bounces around
+  show_performance?: string; // yes: a panel with the frames per second and what a frame costs (performance-panel.ts)
   kiosk: string; // yes: no header, menus or buttons (see kiosk.ts)
   kiosk_tour: number | string; // seconds of each view of the tour; 0 or missing: no tour
   kiosk_idle: number | string; // seconds after a touch before the tour goes on (60)

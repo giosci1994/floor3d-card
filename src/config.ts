@@ -34,6 +34,11 @@ const SWITCH_DEFAULTS: { [key: string]: 'yes' | 'no' } = {
   cameras_show: 'yes',
   markers_show: 'yes',
   show_object_names: 'no',
+  show_performance: 'no',
+  adaptive_quality: 'no',
+  hide_small_objects: 'no',
+  reflections: 'no',
+  indirect_light: 'no',
   cameras_button: 'yes',
   camera_popup_show: 'yes',
   stars_show: 'yes',
@@ -400,4 +405,18 @@ export function objectPattern(id: string): RegExp | null {
 export function matchObjects(id: string, names: string[]): string[] {
   const pattern = objectPattern(id);
   return pattern ? names.filter((name) => pattern.test(name)) : [id];
+}
+
+// Every text of the configuration (and every number: a name can be one), for what must leave alone each
+// object the configuration may name: an option added one day is among them too. With the walls the card
+// names itself when walls_objects is missing.
+export function namesIn(config: any): string[] {
+  const names: string[] = [];
+  const add = (value: unknown): void => {
+    if (typeof value === 'string' || typeof value === 'number') names.push(String(value));
+    else if (value && typeof value === 'object') Object.values(value).forEach(add);
+  };
+  add(config);
+  if ((config?.walls === 'fade' || config?.walls === 'low') && !config.walls_objects) names.push('wall_*');
+  return names;
 }

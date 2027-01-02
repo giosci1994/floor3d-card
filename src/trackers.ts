@@ -75,6 +75,7 @@ export class Trackers {
       transparent: true,
       opacity: 0,
     });
+    headMaterial.userData.f3dMatt = true; // a sign, not a thing of the house: it mirrors nothing (reflections)
     const head = new THREE.Mesh(new THREE.SphereGeometry(size, 24, 16), headMaterial);
     head.position.y = height;
 
